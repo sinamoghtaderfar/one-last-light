@@ -11,7 +11,7 @@ extends SceneTree
 ## Main's _process is off; the suite steps every animation by hand.
 
 const STEP := 1.0 / 60.0
-const LIVES := [1, 1, 2, 2, 3]
+const LIVES := [1, 1, 2, 2, 3, 3, 3, 3, 3, 3]
 const REQUIRED_HUD_TEXT := ["ONE LAST LIGHT", "LEVEL 1"]
 ## The bar is icons now: none of the old captions remain.
 const FORBIDDEN_HUD_TEXT := ["TIME", "ABOARD", "DELIVERED", "LOST", "STAR BANK", "SURVIVOR HEARTS", "LIVES", "FOG", "STORM", "EMERGENCY"]
@@ -178,7 +178,7 @@ func _check_hud_text_and_background() -> void:
 func _check_lives_per_level() -> void:
 	sections_started += 1
 	var panel := _top_panel().get_global_rect()
-	for index in range(5):
+	for index in range(manager.levels.size()):
 		manager.load_level(index)
 		var hearts := _hearts()
 		var row := main.get("_hearts_row") as Control
@@ -348,7 +348,7 @@ func _check_no_tour_outside_level_one() -> void:
 
 func _check_boat_wait_by_level() -> void:
 	sections_started += 1
-	for index in range(5):
+	for index in range(manager.levels.size()):
 		manager.load_level(index)
 		_launch()
 		var waits := index < 3
