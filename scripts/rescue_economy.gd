@@ -54,14 +54,15 @@ func total_stars() -> int:
 	return sum
 
 
-func points_for(stars: int) -> int:
-	return points_for_stars[clampi(stars, 0, points_for_stars.size() - 1)]
+## Light Points a rating is worth. scale: the level's reward_scale (1.0 in Levels 1-5).
+func points_for(stars: int, scale: float = 1.0) -> int:
+	return roundi(points_for_stars[clampi(stars, 0, points_for_stars.size() - 1)] * scale)
 
 
 ## Called once when a level is won. Returns the points paid (only for stars not earned before).
-func commit_level(level_number: int, stars: int, delivered: int) -> int:
+func commit_level(level_number: int, stars: int, delivered: int, scale: float = 1.0) -> int:
 	var before: int = best_stars.get(level_number, 0)
-	var gained := maxi(points_for(stars) - points_for(before), 0)
+	var gained := maxi(points_for(stars, scale) - points_for(before, scale), 0)
 	best_stars[level_number] = maxi(stars, before)
 	points += gained
 	total_points_earned += gained
