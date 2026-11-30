@@ -128,6 +128,12 @@ var _finale_angle: float = 0.0
 var _finale_panel: Control
 var _shop_from_map: bool = false
 var _in_shop: bool = false
+## The shop's guided first visit (see _start_shop_tour). TRY: tooltips gone, the shop works normally.
+enum ShopTour { OFF, POINTS, SEAT, TRY }
+const SHOP_TOUR_ITEM := "capacity_1"
+var _shop_tour: int = ShopTour.OFF
+var _shop_spot: ShopSpotlight
+var _shop_back: Button
 
 
 func _ready() -> void:
@@ -194,6 +200,10 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo and (event as InputEventKey).keycode == KEY_F11:
 		var full := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN
 		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_MAXIMIZED if full else DisplayServer.WINDOW_MODE_FULLSCREEN)
+		get_viewport().set_input_as_handled()
+		return
+	if _shop_tour_blocking() and event.is_action_pressed("ui_cancel"):
+		_skip_shop_tour() # Esc skips the shop tour, like its SKIP button.
 		get_viewport().set_input_as_handled()
 		return
 	if event.is_action_pressed("pause_game") and manager.round_active and not _heart_freeze and not _showcase_active:
@@ -705,7 +715,8 @@ func _previous_best_stars() -> int:
 
 
 ## "SHOP UNLOCKED!" after the first win of Level 2, "NEW IN THE SHOP" after every later first win
-## that makes an item buyable. Shown once, on the results screen of that win.
+## that makes an item buyable. Shown once, on the results screen of that win. The SHOP UNLOCKED!
+## version is three short lines on purpose: the shop's guided first visit explains the rest.
 func _unlock_panel() -> PanelContainer:
 	var panel := PanelContainer.new()
 	panel.name = "UnlockPanel"
@@ -713,7 +724,9 @@ func _unlock_panel() -> PanelContainer:
 	style.set_border_width_all(2)
 	panel.add_theme_stylebox_override("panel", style)
 	var margin := MarginContainer.new()
-	for side in ["left", "right", "top", "bottom"]:
+	for side in ["left", "right"]:
+		margin.add_theme_constant_override("margin_" + side, 16)
+	for side in ["top", "bottom"]:
 		margin.add_theme_constant_override("margin_" + side, 10)
 	panel.add_child(margin)
 	var row := HBoxContainer.new()
@@ -724,30 +737,53 @@ func _unlock_panel() -> PanelContainer:
 	icon.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(icon)
 	var texts := VBoxContainer.new()
-	texts.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	texts.add_theme_constant_override("separation", 2)
 	row.add_child(texts)
-	var title := _label("SHOP UNLOCKED!" if manager.shop_just_opened else "NEW IN THE SHOP", 22, GOLD)
-	title.name = "UnlockTitle"
-	texts.add_child(title)
-	var lines: Array[String] = []
 	if manager.shop_just_opened:
-		lines.append("Spend your Light Points on boat upgrades before Level %d." % (manager.level_number + 1))
-	for id in manager.unlocked_items:
-		var entry := ShopCatalog.item(id)
-		var price := int(entry["price"])
-		var afford := "You can buy it now." if manager.points >= price and manager.shop_status(id) == "" else ("Needs %s first." % ShopCatalog.title_of(entry["requires"]) if manager.shop_status(id) == "requires" else "%d more points needed." % maxi(price - manager.points, 0))
-		lines.append("%s (%d): %s %s" % [entry["title"], price, entry["detail"], afford])
-	var text := _label("\n".join(lines), 13, TEXT)
-	text.name = "UnlockText"
-	text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	text.custom_minimum_size.x = 480
-	texts.add_child(text)
-	# A gentle glow, so the reward is noticed without a popup.
-	var tween := panel.create_tween().set_loops(3)
-	tween.tween_property(panel, "modulate", Color(1.12, 1.08, 0.92), 0.45)
-	tween.tween_property(panel, "modulate", Color.WHITE, 0.45)
+		row.alignment = BoxContainer.ALIGNMENT_CENTER
+		var title := _label("SHOP UNLOCKED!", 24, GOLD)
+		title.name = "UnlockTitle"
+		texts.add_child(title)
+		var pitch := _label("Upgrade your boat with Light Points!", 16, TEXT)
+		pitch.name = "UnlockText"
+		texts.add_child(pitch)
+		if not first_item.is_empty():
+			var offer := _label("%s available — %d LP" % [first_item["title"], first_item["price"]], 14, TEAL)
+			offer.name = "UnlockOffer"
+			texts.add_child(offer)
+	else:
+		texts.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var title := _label("NEW IN THE SHOP", 22, GOLD)
+		title.name = "UnlockTitle"
+		texts.add_child(title)
+		var lines: Array[String] = []
+		for id in manager.unlocked_items:
+			var entry := ShopCatalog.item(id)
+			var price := int(entry["price"])
+			var afford := "You can buy it now." if manager.points >= price and manager.shop_status(id) == "" else ("Needs %s first." % ShopCatalog.title_of(entry["requires"]) if manager.shop_status(id) == "requires" else "%d more points needed." % maxi(price - manager.points, 0))
+			lines.append("%s (%d): %s %s" % [entry["title"], price, entry["detail"], afford])
+		var text := _label("\n".join(lines), 13, TEXT)
+		text.name = "UnlockText"
+		text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		text.custom_minimum_size.x = 480
+		texts.add_child(text)
+	_animate_unlock_panel(panel, style)
 	return panel
+
+
+## Fades in just after the results, its gold border warming up, then glows twice. Only colours
+## animate: the results screen's layout never moves, so nothing can overlap.
+func _animate_unlock_panel(panel: PanelContainer, style: StyleBoxFlat) -> void:
+	var border := style.border_color
+	style.border_color = Color(border, 0.0)
+	panel.modulate = Color(1, 1, 1, 0)
+	var tween := panel.create_tween()
+	tween.tween_interval(0.2)
+	tween.tween_property(panel, "modulate", Color.WHITE, 0.4).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	tween.parallel().tween_property(style, "border_color", border, 0.7).set_trans(Tween.TRANS_SINE)
+	for glow in range(2):
+		tween.tween_property(panel, "modulate", Color(1.12, 1.08, 0.92), 0.45)
+		tween.tween_property(panel, "modulate", Color.WHITE, 0.45)
 
 
 ## A line about the next level, so there is a reason to press Continue (Levels 6-10 have teasers).
@@ -784,6 +820,7 @@ func _show_shop(from_map: bool = false) -> void:
 	heading.name = "ShopHeading"
 	_bank_label = _add_menu_label("", 17, GOLD)
 	_bank_label.name = "BankLabel"
+	_bank_label.size_flags_horizontal = Control.SIZE_SHRINK_CENTER # So the tour's spotlight hugs the balance.
 	var optional := _add_menu_label("Upgrades are optional: every level can be won with the boat you start with.", 12, MUTED)
 	optional.name = "ShopOptional"
 	var grid := GridContainer.new()
@@ -799,8 +836,14 @@ func _show_shop(from_map: bool = false) -> void:
 	var back := _button("BACK", _leave_shop)
 	back.name = "ShopBack"
 	_menu_box.add_child(back)
+	_shop_back = back
+	_shop_spot = ShopSpotlight.new()
+	_menu.add_child(_shop_spot) # Last child: drawn over the shop panel.
 	_refresh_shop_ui()
-	back.grab_focus()
+	if not manager.economy.shop_tour_seen:
+		_start_shop_tour()
+	else:
+		back.grab_focus()
 
 
 func _shop_card(entry: Dictionary) -> PanelContainer:
@@ -842,6 +885,8 @@ func _shop_card(entry: Dictionary) -> PanelContainer:
 
 
 func _leave_shop() -> void:
+	if _shop_tour_blocking():
+		return # Behind the tour's overlay: SKIP or the tooltip's own button comes first.
 	if _shop_from_map:
 		_show_level_map()
 	else:
@@ -849,6 +894,9 @@ func _leave_shop() -> void:
 
 
 func _on_shop_pressed(id: String) -> void:
+	# While a tour tooltip is up nothing behind it can be bought, not even by a stray signal.
+	if _shop_tour_blocking():
+		return
 	# The manager is the single authority: a second press, a locked item or too few points is refused.
 	if manager.buy(id) and is_instance_valid(_shop_feedback):
 		var entry := ShopCatalog.item(id)
@@ -857,7 +905,169 @@ func _on_shop_pressed(id: String) -> void:
 		else:
 			_shop_feedback.text = "%s bought! You will see it in action at the start of the next level." % entry["title"]
 		_shop_feedback.add_theme_color_override("font_color", TEAL)
+		_end_shop_tour() # Buying is the tour's last lesson.
+		_celebrate_purchase(id)
 	_refresh_shop_ui()
+
+
+## A gold flash on the card, sparks and "EXTRA SEAT UNLOCKED!" rising above it.
+func _celebrate_purchase(id: String) -> void:
+	var widgets: Dictionary = _shop_widgets.get(id, {})
+	var card := widgets.get("card") as Control
+	if not is_instance_valid(card) or not is_instance_valid(_shop_spot):
+		return
+	var entry := ShopCatalog.item(id)
+	var title := String(entry["title"]).to_upper()
+	_shop_spot.celebrate(card, ("%s READY!" if entry["kind"] == ShopCatalog.Kind.BOOST else "%s UNLOCKED!") % title)
+	var flash := card.create_tween()
+	flash.tween_property(card, "modulate", Color.WHITE, 0.6).from(Color(1.45, 1.35, 1.05)).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+
+
+## --- The shop's guided first visit ------------------------------------------------------------
+## Runs on the first shop visit of a campaign (from the results screen or the map); a campaign
+## restart clears RescueEconomy.shop_tour_seen. Three steps, each moved on by the player:
+## POINTS: the screen dims, a spotlight on the Light Points balance, NEXT.
+## SEAT: the spotlight glides to the Extra Seat (golden glow, the rest dimmed), GOT IT.
+## TRY: the tooltip goes, a soft highlight stays on the Extra Seat and the shop works as always.
+##   Buying is never forced: BACK leaves as usual, and buying anything ends the tour.
+## While a tooltip is up the overlay swallows every click and no shop button can take keyboard
+## focus, so nothing can be bought or left by accident. SKIP (or Esc) ends the tour at once.
+func _start_shop_tour() -> void:
+	manager.economy.shop_tour_seen = true # Seen once it starts: leaving or skipping never brings it back.
+	_shop_tour = ShopTour.POINTS
+	_lock_shop_focus(true)
+	_shop_spot.focus_on(_bank_label, true)
+	_shop_spot.show_tip(_shop_tour_tip("These are your Light Points!", "", "NEXT", _shop_tour_next, 1))
+
+
+func _shop_tour_next() -> void:
+	if _shop_tour != ShopTour.POINTS or not is_instance_valid(_shop_spot):
+		return
+	_shop_tour = ShopTour.SEAT
+	var note := ""
+	if manager.shop_status(SHOP_TOUR_ITEM) == "points":
+		note = "It costs %d LP. Win more stars to earn the rest." % ShopCatalog.item(SHOP_TOUR_ITEM)["price"]
+	_shop_spot.focus_on(_shop_tour_card(), true)
+	_shop_spot.show_tip(_shop_tour_tip("Buy an extra seat to rescue two people at once!", note, "GOT IT", _shop_tour_got_it, 2))
+
+
+func _shop_tour_got_it() -> void:
+	if _shop_tour != ShopTour.SEAT or not is_instance_valid(_shop_spot):
+		return
+	_shop_tour = ShopTour.TRY
+	_lock_shop_focus(false)
+	_shop_spot.focus_on(_shop_tour_card(), false)
+	_shop_spot.hide_tip()
+	var buy: Button = _shop_widgets[SHOP_TOUR_ITEM]["button"]
+	if not buy.disabled:
+		buy.grab_focus()
+	elif is_instance_valid(_shop_back):
+		_shop_back.grab_focus()
+
+
+func _skip_shop_tour() -> void:
+	if _shop_tour_blocking():
+		_end_shop_tour()
+
+
+func _end_shop_tour() -> void:
+	if _shop_tour == ShopTour.OFF:
+		return
+	_shop_tour = ShopTour.OFF
+	_lock_shop_focus(false)
+	if is_instance_valid(_shop_spot):
+		_shop_spot.clear()
+	var focused := get_viewport().gui_get_focus_owner()
+	if (focused == null or not focused.is_visible_in_tree() or focused.focus_mode == Control.FOCUS_NONE) and is_instance_valid(_shop_back):
+		_shop_back.grab_focus()
+
+
+func _shop_tour_blocking() -> bool:
+	return _shop_tour == ShopTour.POINTS or _shop_tour == ShopTour.SEAT
+
+
+func _shop_tour_card() -> Control:
+	return _shop_widgets[SHOP_TOUR_ITEM]["card"]
+
+
+## Shop buttons leave the keyboard focus chain while a tooltip is up, so Enter or Space can only
+## press the tooltip's own buttons.
+func _lock_shop_focus(locked: bool) -> void:
+	var mode := Control.FOCUS_NONE if locked else Control.FOCUS_ALL
+	for id in _shop_widgets:
+		var button: Button = _shop_widgets[id]["button"]
+		if is_instance_valid(button):
+			button.focus_mode = mode
+	if is_instance_valid(_shop_back):
+		_shop_back.focus_mode = mode
+
+
+## One tooltip: a line (and an optional note), SKIP on the left, the step and NEXT / GOT IT on the right.
+func _shop_tour_tip(text: String, note: String, action: String, callback: Callable, number: int) -> PanelContainer:
+	var tip := PanelContainer.new()
+	tip.name = "ShopTourTip"
+	var style := _style(ShopSpotlight.TIP_FILL, GOLD, 10)
+	style.set_border_width_all(2)
+	style.shadow_color = Color(0, 0, 0, 0.4)
+	style.shadow_size = 12
+	tip.add_theme_stylebox_override("panel", style)
+	var margin := MarginContainer.new()
+	for side in ["left", "right"]:
+		margin.add_theme_constant_override("margin_" + side, 18)
+	for side in ["top", "bottom"]:
+		margin.add_theme_constant_override("margin_" + side, 14)
+	tip.add_child(margin)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 10)
+	margin.add_child(box)
+	var line := _label(text, 18, TEXT)
+	line.name = "ShopTourText"
+	line.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	line.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	line.custom_minimum_size.x = 330
+	box.add_child(line)
+	if note != "":
+		var small := _label(note, 13, MUTED)
+		small.name = "ShopTourNote"
+		small.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		small.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		small.custom_minimum_size.x = 330
+		box.add_child(small)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	box.add_child(row)
+	var skip := _button("SKIP", _skip_shop_tour)
+	skip.name = "ShopTourSkip"
+	skip.custom_minimum_size = Vector2(72, 36)
+	skip.add_theme_font_size_override("font_size", 12)
+	skip.add_theme_color_override("font_color", MUTED)
+	skip.add_theme_color_override("font_hover_color", TEXT)
+	skip.add_theme_stylebox_override("normal", _style(Color(0, 0, 0, 0), Color(0, 0, 0, 0), 6))
+	skip.add_theme_stylebox_override("hover", _style(Color(1, 1, 1, 0.06), Color("43717a"), 6))
+	skip.add_theme_stylebox_override("pressed", _style(Color(1, 1, 1, 0.03), Color("43717a"), 6))
+	row.add_child(skip)
+	var step := _label("%d / 2" % number, 12, MUTED)
+	step.name = "ShopTourStep"
+	step.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	step.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	step.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	row.add_child(step)
+	var forward := _button(action, callback)
+	forward.name = "ShopTourNext" if number == 1 else "ShopTourGotIt"
+	_emphasize_button(forward)
+	forward.custom_minimum_size = Vector2(130, 40)
+	forward.add_theme_font_size_override("font_size", 15)
+	if number == 1:
+		_add_button_arrow(forward, true)
+	row.add_child(forward)
+	_focus_when_ready.call_deferred(forward)
+	return tip
+
+
+## A deferred grab_focus that does nothing if the step moved on before it ran.
+func _focus_when_ready(control: Control) -> void:
+	if is_instance_valid(control) and control.is_visible_in_tree() and control.focus_mode != Control.FOCUS_NONE:
+		control.grab_focus()
 
 
 ## Keeps every price, state and the balance equal to the real economy.
@@ -1863,6 +2073,9 @@ func _open_menu(width: float = MENU_WIDTH) -> void:
 
 func _clear_menu() -> void:
 	_in_shop = false
+	_shop_tour = ShopTour.OFF
+	_shop_spot = null
+	_shop_back = null
 	_shop_feedback = null
 	_shop_widgets.clear()
 	_continue_button = null

@@ -21,6 +21,9 @@ var unshown: Array[String] = []
 var boost_used: bool = false
 ## One entry per purchase: {id, price, after_level}.
 var purchases: Array[Dictionary] = []
+## The shop's guided first visit has been shown in this campaign (set when it starts, so leaving or
+## skipping it never brings it back). Only reset_campaign() clears it.
+var shop_tour_seen: bool = false
 
 var capacity: int:
 	get: return starting_capacity + _count(ShopCatalog.Kind.CAPACITY)
@@ -45,6 +48,7 @@ func reset_campaign() -> void:
 	unshown.clear()
 	boost_used = false
 	purchases.clear()
+	shop_tour_seen = false
 
 
 func total_stars() -> int:

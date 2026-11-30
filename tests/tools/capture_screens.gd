@@ -25,9 +25,31 @@ func _run() -> void:
 	manager.economy.points = 200
 	await _play(2)
 	_deliver()
+	await _wait(1.0) # The panel's entrance.
 	await _shot("02_level2_shop_unlocked")
+	# The first shop visit: the guided tour, step by step, and the purchase.
 	main.call("_show_shop")
-	await _shot("03_shop_after_level2")
+	await _wait(0.5)
+	await _shot("03_shop_tour_points")
+	main.call("_shop_tour_next")
+	await _wait(0.6)
+	await _shot("03b_shop_tour_extra_seat")
+	main.call("_shop_tour_got_it")
+	await _wait(0.5)
+	await _shot("03c_shop_tour_try")
+	main.call("_on_shop_pressed", "capacity_1")
+	await _wait(0.3)
+	await _shot("03d_shop_purchase_celebration")
+	# The same step 2 with too few points (Level 1 at one star): the note says what is missing.
+	await _boot()
+	manager.economy.best_stars[1] = 1
+	manager.economy.points = 50
+	await _play(2)
+	_deliver()
+	main.call("_show_shop")
+	main.call("_shop_tour_next")
+	await _wait(0.6)
+	await _shot("03e_shop_tour_short_on_points")
 	# Level 5 won: teaser for Level 6.
 	await _boot()
 	_open(5)

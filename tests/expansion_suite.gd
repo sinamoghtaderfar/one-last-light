@@ -437,6 +437,10 @@ func _check_shop_progression() -> void:
 	_expect(map_shop != null and not map_shop.disabled and map_shop.text == "SHOP", "With Level 3 open the map has a SHOP button")
 	_press("MapShopButton")
 	_expect(_menu_node("ShopGrid") != null and manager.can_shop(), "It opens the shop")
+	# The first visit is the guided tour: NEXT, GOT IT, then the shop works normally.
+	_expect(int(main.get("_shop_tour")) == 1, "A first visit from the map starts the guided tour")
+	_press("ShopTourNext")
+	_press("ShopTourGotIt")
 	_press("BuyButton_capacity_1")
 	_expect(economy.owned.has("capacity_1") and economy.points == 200 and boat.capacity == 2, "Buying from the map works (300 points, two seats)")
 	_press("ShopBack")
