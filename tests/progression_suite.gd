@@ -286,7 +286,7 @@ func _check_shop() -> void:
 	await _start()
 	_deliver_everyone()
 	_expect(manager.shop_just_opened and manager.unlocked_items == ["capacity_1"] and manager.can_shop(), "Winning Level 2 opens the shop and unlocks the Extra Seat")
-	_expect(_menu_node("UnlockPanel") != null and (_menu_node("UnlockTitle") as Label).text == "SHOP UNLOCKED!" and _menu_contains("Extra Seat (300)"),
+	_expect(_menu_node("UnlockPanel") != null and (_menu_node("UnlockTitle") as Label).text == "SHOP UNLOCKED!" and _menu_contains("Extra Seat available — 300 LP"),
 		"The results screen announces SHOP UNLOCKED! and names the Extra Seat")
 	_expect(not (_menu_node("ShopButton") as Button).disabled and (_menu_node("ShopButton") as Button).has_focus(), "The SHOP button is open and focused")
 	_expect(manager.points == 400 and manager.shop_status("capacity_1") == "", "Two perfect levels (400 points) can afford the Extra Seat right away")
@@ -300,6 +300,9 @@ func _check_shop() -> void:
 			rest_grey = rest_grey and _card_state(entry["id"]) == "grey" and (_menu_node("BuyButton_%s" % entry["id"]) as Button).disabled
 	_expect(rest_grey, "Every other item is still grey")
 	_expect((_menu_node("BuyButton_speed_1") as Button).text == "LOCKED" and _menu_contains("Unlocks at Level 4"), "Locked items say when they unlock")
+	# The first visit opens with the guided shop tour (tests/shop_tour_suite.gd); skip it here.
+	_expect(int(main.get("_shop_tour")) == 1 and _menu_node("ShopTourSkip") != null, "The first shop visit starts the guided tour")
+	_press("ShopTourSkip")
 	_press("ShopBack")
 	_expect(_menu_node("ContinueButton") != null, "BACK returns to the results screen")
 	# A second win of Level 2 announces nothing again.
