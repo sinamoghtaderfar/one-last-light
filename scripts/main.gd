@@ -32,6 +32,18 @@ const COUNTDOWN_CENTER := Vector2(576, 226)
 const ARRIVAL_START_Y := SEA_RECT.position.y - 76.0
 ## Pointer distance (px) that counts as the player's first deliberate mouse movement.
 const FIRST_MOUSE_MOVE_DISTANCE := 24.0
+## Night: the water is drawn towards NIGHT_SEA by up to NIGHT_TINT of the level's darkness.
+const SEA_COLOR := Color("102b3d")
+const NIGHT_SEA := Color("03090e")
+const NIGHT_TINT := 0.8
+const DAWN_SEA := Color("1f4c60")
+## Level title card (Levels 6-10): shown under the countdown, then held and faded after GO.
+const TITLE_HOLD_SECONDS := 1.6
+const TITLE_FADE_SECONDS := 0.8
+## The finale after Level 10: night lifts, the beam sweeps once round, then the summary.
+const FINALE_SECONDS := 5.0
+## Clicking within this distance of a lit survivor sends the Rescue Dinghy.
+const DINGHY_CLICK_RADIUS := 26.0
 
 @onready var manager: RescueGameManager = $GameManager
 @onready var boat: RescueBoat = $World/PlayerBoat
@@ -102,6 +114,20 @@ var _showcase_active: bool = false
 var _showcase_panel: Panel
 var _showcase_title: Label
 var _showcase_text: Label
+## Levels 6-10: flares, the title card, the finale, the dinghy hover and where the shop returns to.
+var _flares: DistressFlares
+var _title_card: Panel
+var _title_heading: Label
+var _title_text: Label
+var _title_time: float = -1.0
+var _drawn_darkness: float = 0.0
+var _dawn: float = 0.0
+var _finale_time: float = -1.0
+var _finale_from: float = 0.0
+var _finale_angle: float = 0.0
+var _finale_panel: Control
+var _shop_from_map: bool = false
+var _in_shop: bool = false
 
 
 func _ready() -> void:
@@ -121,7 +147,13 @@ func _ready() -> void:
 	manager.level_loaded.connect(_on_level_loaded)
 	manager.round_started.connect(_on_round_started)
 	manager.round_ended.connect(_show_results)
+	manager.last_signal_raised.connect(_on_last_signal_raised)
+	manager.dinghy_delivered.connect(_on_dinghy_delivered)
 	manager.configure(boat, lighthouse, harbor, $World/Survivors)
+	_flares = DistressFlares.new()
+	_flares.manager = manager
+	$World.add_child(_flares)
+	$World.move_child(_flares, $World/Survivors.get_index())
 	boat.visible = not _boat_waits() # Level 1 opens with the lighthouse only.
 	_show_level_map()
 	queue_redraw()
@@ -136,6 +168,9 @@ func _process(delta: float) -> void:
 	_advance_showcase(delta)
 	_advance_callout(delta)
 	_advance_boost_button(delta)
+	_advance_title_card(delta)
+	_advance_finale(delta)
+	_redraw_sea_if_needed()
 	_refresh_hud()
 	harbor.set_boat_present(harbor.contains_point(boat.global_position))
 	# Every seat taken: the harbor blinks until the boat is back there.
@@ -167,15 +202,26 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event.is_action_pressed("interact") and manager.round_active and not _paused:
 		manager.try_interact()
 		get_viewport().set_input_as_handled()
+	elif event is InputEventMouseButton and event.pressed and (event as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
+		if _try_send_dinghy(get_canvas_transform().affine_inverse() * (event as InputEventMouseButton).position):
+			get_viewport().set_input_as_handled()
 
 
 func _draw() -> void:
 	draw_rect(Rect2(0, 0, 1152, 648), INK)
-	draw_rect(SEA_RECT, Color("102b3d"))
+	# Night darkens the water (the beam then stands out more); the finale's dawn brightens it again.
+	var sea := SEA_COLOR.lerp(NIGHT_SEA, _drawn_darkness * NIGHT_TINT).lerp(DAWN_SEA, _dawn)
+	draw_rect(SEA_RECT, sea)
+	var grid := Color(0.30, 0.52, 0.61, 0.065 * (1.0 - 0.6 * _drawn_darkness))
 	for x in range(48, 1128, 72):
-		draw_line(Vector2(x, 117), Vector2(x, 567), Color(0.30, 0.52, 0.61, 0.065), 1.0)
+		draw_line(Vector2(x, 117), Vector2(x, 567), grid, 1.0)
 	for y in range(136, 568, 72):
-		draw_line(Vector2(25, y), Vector2(1127, y), Color(0.30, 0.52, 0.61, 0.065), 1.0)
+		draw_line(Vector2(25, y), Vector2(1127, y), grid, 1.0)
+	if _dawn > 0.0:
+		# First light on the eastern horizon behind the harbor.
+		for band in range(6):
+			var width := 60.0 + band * 55.0
+			draw_rect(Rect2(SEA_RECT.end.x - width, SEA_RECT.position.y, width, SEA_RECT.size.y), Color(1.0, 0.78, 0.5, 0.035 * _dawn))
 	# Orientation marks and sea chart boundary remain readable at a glance.
 	draw_rect(SEA_RECT, Color("35505d"), false, 1.0)
 	draw_string(ThemeDB.fallback_font, Vector2(42, 144), "SEARCH AREA %02d  ·  %s" % [manager.level_number, _level_title()], HORIZONTAL_ALIGNMENT_LEFT, -1, 11, MUTED)
@@ -272,11 +318,15 @@ func _refresh_hud() -> void:
 	if _seats == null or manager.level == null:
 		return
 	_seats.set_state(boat.capacity, boat.passengers.size())
-	_progress.set_state(manager.survivors_total, manager.delivered_count, boat.passengers.size(), manager.lost_count, manager.level.required_deliveries())
+	# A last signal that has not gone up yet is not on the bar: it appears with the flare.
+	_progress.set_state(manager.revealed_total(), manager.delivered_count, manager.aboard_count(), manager.lost_count, manager.revealed_required())
 	_points_badge.set_points(manager.points)
 	for index in range(_hearts.size()):
 		_hearts[index].visible = index < lives_left()
 	_context.text = manager.context_hint()
+	var hover := _dinghy_hint()
+	if hover != "":
+		_context.text = hover
 	_round_label.text = "LEVEL %d" % manager.level_number
 	if _boost_button != null:
 		_boost_button.visible = manager.boost_armed and (manager.round_active or _intro_active)
@@ -450,13 +500,28 @@ func _launch_first_round() -> void:
 ## least one star. The furthest open level is marked NEXT. Opening the map leaves any running level.
 func _show_level_map() -> void:
 	_leave_level()
+	manager.return_to_map()
 	_open_menu(SHOP_WIDTH)
-	_menu_box.add_theme_constant_override("separation", 10)
+	_menu_box.add_theme_constant_override("separation", 8)
 	var heading := _add_menu_label("ONE LAST LIGHT", 28, GOLD)
 	heading.name = "MapHeading"
 	var total := manager.economy.total_stars()
-	var summary := _add_menu_label("Choose a level   ·   Stars: %d / %d   ·   Light Points: %d" % [total, manager.levels.size() * 3, manager.points], 15, TEXT)
+	var header := HBoxContainer.new()
+	header.name = "MapHeader"
+	header.alignment = BoxContainer.ALIGNMENT_CENTER
+	header.add_theme_constant_override("separation", 18)
+	_menu_box.add_child(header)
+	var summary := _label("Choose a level   ·   Stars: %d / %d   ·   Light Points: %d" % [total, manager.levels.size() * 3, manager.points], 15, TEXT)
 	summary.name = "MapSummary"
+	summary.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	header.add_child(summary)
+	# The shop is reachable from the map once it has opened (after the first win of Level 2).
+	var shop := _button("SHOP" if manager.shop_unlocked() else "SHOP  ·  OPENS AFTER LEVEL 2", _show_shop.bind(true))
+	shop.name = "MapShopButton"
+	shop.custom_minimum_size = Vector2(120 if manager.shop_unlocked() else 250, 34)
+	shop.add_theme_font_size_override("font_size", 13)
+	shop.disabled = not manager.can_shop()
+	header.add_child(shop)
 	var grid := GridContainer.new()
 	grid.name = "LevelGrid"
 	grid.columns = 5
@@ -500,10 +565,11 @@ func _level_card(level: LevelDefinition, next: int) -> PanelContainer:
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 4)
 	margin.add_child(box)
-	var tag := _label("NEXT" if state == "next" else ("LEVEL %d" % number), 12, GOLD if state == "next" else MUTED)
+	var tag_text := "NEXT" if state == "next" else ("FINALE" if level.finale else "LEVEL %d" % number)
+	var tag := _label(tag_text, 12, GOLD if state == "next" or level.finale else MUTED)
 	tag.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(tag)
-	var number_label := _label(str(number), 30, TEXT if open else MUTED)
+	var number_label := _label(str(number), 24, TEXT if open else MUTED)
 	number_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(number_label)
 	var title := _label(level.title, 13, TEXT if open else MUTED)
@@ -513,21 +579,22 @@ func _level_card(level: LevelDefinition, next: int) -> PanelContainer:
 	row.name = "Stars"
 	row.stars = best
 	row.previous_best = best
-	row.star_size = 11.0
-	row.spacing = 26.0
-	row.custom_minimum_size = Vector2(100, 28)
+	row.star_size = 10.0
+	row.spacing = 24.0
+	row.custom_minimum_size = Vector2(100, 22)
 	box.add_child(row)
 	var info := _label("", 11, MUTED)
 	info.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	info.text = "%d survivors · %d %s" % [level.survivor_count(), level.lives(), "life" if level.lives() == 1 else "lives"] if open else "Win Level %d first" % (number - 1)
+	var shown := level.survivor_count() - level.last_signal_count() # The last signal stays a surprise.
+	info.text = "%d survivors · %d %s" % [shown, level.lives(), "life" if level.lives() == 1 else "lives"] if open else "Win Level %d first" % (number - 1)
 	box.add_child(info)
 	var button := _button("PLAY" if open and best == 0 else ("REPLAY" if open else "LOCKED"), _select_level.bind(number))
 	button.name = "PlayButton_%d" % number
-	button.custom_minimum_size.y = 34
+	button.custom_minimum_size.y = 32
 	button.disabled = not open
 	if state == "next":
 		_emphasize_button(button)
-		button.custom_minimum_size.y = 38
+		button.custom_minimum_size.y = 36
 	box.add_child(button)
 	return card
 
@@ -556,6 +623,7 @@ func _leave_level() -> void:
 	_tutorial_open = false
 	_paused = false
 	get_tree().paused = false
+	_stop_finale()
 
 
 ## --- Level results and campaign screens -------------------------------------------------------
@@ -569,7 +637,9 @@ func _show_results() -> void:
 		return
 	match manager.result:
 		RescueGameManager.Result.VICTORY:
-			if manager.campaign_complete:
+			if manager.campaign_complete and manager.level.finale:
+				_start_finale()
+			elif manager.campaign_complete:
 				_show_campaign_complete()
 			else:
 				_show_level_complete()
@@ -599,13 +669,20 @@ func _show_level_complete() -> void:
 	_add_menu_label("%d of %d %s delivered   ·   %d lost" % [manager.delivered_count, manager.survivors_total, "survivor" if manager.survivors_total == 1 else "survivors", manager.lost_count], 15, TEXT)
 	_bank_label = _add_menu_label("", 17, GOLD)
 	_bank_label.name = "BankLabel"
+	if manager.shop_just_opened or not manager.unlocked_items.is_empty():
+		_menu_box.add_child(_unlock_panel())
+	_add_next_teaser()
 	_menu_box.add_child(HSeparator.new())
 	var buttons := HBoxContainer.new()
 	buttons.add_theme_constant_override("separation", 12)
 	_menu_box.add_child(buttons)
-	var shop := _button("SHOP", _show_shop)
+	# Levels 1 and 2 teach the basics: the shop is shown, but opens with the first win of Level 2.
+	var shop := _button("SHOP" if manager.shop_unlocked() else "SHOP  ·  OPENS AFTER LEVEL 2", _show_shop)
 	shop.name = "ShopButton"
 	shop.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	shop.disabled = not manager.can_shop()
+	if manager.shop_just_opened:
+		_emphasize_button(shop)
 	buttons.add_child(shop)
 	var map := _button("LEVELS", _show_level_map)
 	map.name = "LevelsButton"
@@ -616,16 +693,75 @@ func _show_level_complete() -> void:
 	_continue_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	buttons.add_child(_continue_button)
 	_refresh_shop_ui()
-	_continue_button.grab_focus()
+	if manager.shop_just_opened:
+		shop.grab_focus()
+	else:
+		_continue_button.grab_focus()
 
 
-## The rating held before this attempt, recovered from the points it paid.
+## The rating held before this attempt.
 func _previous_best_stars() -> int:
-	var after: int = manager.level_stars
-	for stars in range(after, -1, -1):
-		if manager.economy.points_for(after) - manager.economy.points_for(stars) == manager.level_points:
-			return stars
-	return 0
+	return manager.level_previous_best
+
+
+## "SHOP UNLOCKED!" after the first win of Level 2, "NEW IN THE SHOP" after every later first win
+## that makes an item buyable. Shown once, on the results screen of that win.
+func _unlock_panel() -> PanelContainer:
+	var panel := PanelContainer.new()
+	panel.name = "UnlockPanel"
+	var style := _style(Color(0.10, 0.20, 0.22, 0.96), GOLD, 10)
+	style.set_border_width_all(2)
+	panel.add_theme_stylebox_override("panel", style)
+	var margin := MarginContainer.new()
+	for side in ["left", "right", "top", "bottom"]:
+		margin.add_theme_constant_override("margin_" + side, 10)
+	panel.add_child(margin)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 14)
+	margin.add_child(row)
+	var first_item := ShopCatalog.item(manager.unlocked_items[0]) if not manager.unlocked_items.is_empty() else {}
+	var icon := ShopIcon.new(int(first_item.get("kind", ShopCatalog.Kind.CAPACITY)))
+	icon.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(icon)
+	var texts := VBoxContainer.new()
+	texts.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	texts.add_theme_constant_override("separation", 2)
+	row.add_child(texts)
+	var title := _label("SHOP UNLOCKED!" if manager.shop_just_opened else "NEW IN THE SHOP", 22, GOLD)
+	title.name = "UnlockTitle"
+	texts.add_child(title)
+	var lines: Array[String] = []
+	if manager.shop_just_opened:
+		lines.append("Spend your Light Points on boat upgrades before Level %d." % (manager.level_number + 1))
+	for id in manager.unlocked_items:
+		var entry := ShopCatalog.item(id)
+		var price := int(entry["price"])
+		var afford := "You can buy it now." if manager.points >= price and manager.shop_status(id) == "" else ("Needs %s first." % ShopCatalog.title_of(entry["requires"]) if manager.shop_status(id) == "requires" else "%d more points needed." % maxi(price - manager.points, 0))
+		lines.append("%s (%d): %s %s" % [entry["title"], price, entry["detail"], afford])
+	var text := _label("\n".join(lines), 13, TEXT)
+	text.name = "UnlockText"
+	text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	text.custom_minimum_size.x = 480
+	texts.add_child(text)
+	# A gentle glow, so the reward is noticed without a popup.
+	var tween := panel.create_tween().set_loops(3)
+	tween.tween_property(panel, "modulate", Color(1.12, 1.08, 0.92), 0.45)
+	tween.tween_property(panel, "modulate", Color.WHITE, 0.45)
+	return panel
+
+
+## A line about the next level, so there is a reason to press Continue (Levels 6-10 have teasers).
+func _add_next_teaser() -> void:
+	if manager.is_last_level:
+		return
+	var next := manager.levels[manager.level_index + 1]
+	if next.teaser == "":
+		return
+	var title := _add_menu_label("NEXT  ·  LEVEL %d  ·  %s" % [next.level_number, next.title.to_upper()], 13, TEAL)
+	title.name = "NextTitle"
+	var line := _add_menu_label(next.teaser, 14, MUTED)
+	line.name = "NextTeaser"
+	line.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 
 
 func _rating_text() -> String:
@@ -637,15 +773,19 @@ func _rating_text() -> String:
 
 ## Every item, always visible. Grey when it cannot be bought (locked, needs its first phase, or too
 ## expensive), in colour as soon as the points are there, OWNED once bought.
-func _show_shop() -> void:
+func _show_shop(from_map: bool = false) -> void:
 	if not manager.can_shop():
 		return
 	_open_menu(SHOP_WIDTH)
+	_in_shop = true
+	_shop_from_map = from_map
 	_menu_box.add_theme_constant_override("separation", 8)
 	var heading := _add_menu_label("SHOP", 24, GOLD)
 	heading.name = "ShopHeading"
 	_bank_label = _add_menu_label("", 17, GOLD)
 	_bank_label.name = "BankLabel"
+	var optional := _add_menu_label("Upgrades are optional: every level can be won with the boat you start with.", 12, MUTED)
+	optional.name = "ShopOptional"
 	var grid := GridContainer.new()
 	grid.name = "ShopGrid"
 	grid.columns = 4
@@ -656,7 +796,7 @@ func _show_shop() -> void:
 		grid.add_child(_shop_card(entry))
 	_shop_feedback = _add_menu_label("", 13, MUTED)
 	_shop_feedback.name = "ShopFeedback"
-	var back := _button("BACK", _show_level_complete)
+	var back := _button("BACK", _leave_shop)
 	back.name = "ShopBack"
 	_menu_box.add_child(back)
 	_refresh_shop_ui()
@@ -701,6 +841,13 @@ func _shop_card(entry: Dictionary) -> PanelContainer:
 	return card
 
 
+func _leave_shop() -> void:
+	if _shop_from_map:
+		_show_level_map()
+	else:
+		_show_level_complete()
+
+
 func _on_shop_pressed(id: String) -> void:
 	# The manager is the single authority: a second press, a locked item or too few points is refused.
 	if manager.buy(id) and is_instance_valid(_shop_feedback):
@@ -715,7 +862,7 @@ func _on_shop_pressed(id: String) -> void:
 
 ## Keeps every price, state and the balance equal to the real economy.
 func _refresh_shop_ui() -> void:
-	if is_instance_valid(_bank_label) and manager.level != null and manager.result == RescueGameManager.Result.VICTORY:
+	if is_instance_valid(_bank_label) and manager.level != null and (_in_shop or manager.result == RescueGameManager.Result.VICTORY):
 		_bank_label.text = "Your Light Points: %d" % manager.points
 	for id in _shop_widgets:
 		var widgets: Dictionary = _shop_widgets[id]
@@ -743,6 +890,9 @@ func _refresh_shop_ui() -> void:
 			_:
 				status.text = "Ready to buy"
 				button.text = "BUY  ·  %d POINTS" % entry["price"]
+		# The item the furthest open level just unlocked carries a NEW tag until it is bought.
+		if reason in ["", "points"] and int(entry["unlock_level"]) == manager.next_level_number():
+			status.text = "NEW  ·  " + status.text
 		button.disabled = not active
 		card.set_meta("state", "owned" if reason == "owned" else ("active" if active else "grey"))
 		card.add_theme_stylebox_override("panel", _style(Color("1c3d49") if active else Color("142a33"),
@@ -774,7 +924,7 @@ func _show_failure() -> void:
 			"one drowned survivor" if lives == 1 else "%s drowned survivors" % NUMBER_WORDS[mini(lives, NUMBER_WORDS.size() - 1)].to_lower()], 14, MUTED)
 		rule.name = "LivesRule"
 		rule.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_add_menu_label("%d of %d delivered   ·   %d lost   ·   %d still in the water   ·   %d aboard" % [manager.delivered_count, manager.survivors_total, manager.lost_count, manager.active_count(), boat.passengers.size()], 16, TEXT)
+	_add_menu_label("%d of %d delivered   ·   %d lost   ·   %d still in the water   ·   %d aboard" % [manager.delivered_count, manager.revealed_total(), manager.lost_count, manager.active_count(), manager.aboard_count()], 16, TEXT)
 	_bank_label = _add_menu_label("", 18, GOLD)
 	_bank_label.name = "BankLabel"
 	_bank_label.text = "Light Points: %d  ·  upgrades are kept" % manager.points
@@ -795,23 +945,46 @@ func _show_failure() -> void:
 
 func _show_campaign_complete() -> void:
 	var economy := manager.economy
-	_open_menu()
-	var heading := _add_menu_label("ALL %s LEVELS COMPLETE" % NUMBER_WORDS[mini(manager.levels.size(), NUMBER_WORDS.size() - 1)], 24, GOLD)
+	_open_menu(SHOP_WIDTH)
+	var heading := _add_menu_label("ALL %s LEVELS COMPLETE" % NUMBER_WORDS[mini(manager.levels.size(), NUMBER_WORDS.size() - 1)], 26, GOLD)
 	heading.name = "ResultHeading"
-	var message := _add_menu_label("Every survivor made it home. The light stayed on.", 17, TEXT)
+	var final_text := "Every survivor made it home. The light stayed on."
+	if manager.lost_count > 0:
+		final_text = "The sea took %d tonight, but %d made it home. The light stayed on." % [manager.lost_count, manager.delivered_count]
+	var message := _add_menu_label(final_text, 17, TEXT)
 	message.name = "VictoryMessage"
+	var ribbon := CampaignRibbon.new()
+	ribbon.name = "CampaignRibbon"
+	var best: Array[int] = []
+	var perfect := 0
+	for level in manager.levels:
+		var stars := int(economy.best_stars.get(level.level_number, 0))
+		best.append(stars)
+		if stars >= 3:
+			perfect += 1
+	ribbon.set_stars(best)
+	ribbon.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	_menu_box.add_child(ribbon)
 	var stats := _add_menu_label("Survivors rescued: %d     Stars: %d / %d     Light Points earned: %d" % [economy.total_rescued, economy.total_stars(), manager.levels.size() * 3, economy.total_points_earned], 16, TEAL)
 	stats.name = "CampaignStats"
+	var flawless := _add_menu_label("Perfect levels (three stars): %d of %d" % [perfect, manager.levels.size()] + ("   ·   A flawless campaign!" if perfect == manager.levels.size() else ""), 14, GOLD if perfect == manager.levels.size() else TEXT)
+	flawless.name = "PerfectLevels"
 	var upgrades := _add_menu_label(_upgrade_summary(), 14, MUTED)
 	upgrades.name = "UpgradeSummary"
 	upgrades.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_add_menu_label("Replay any level to improve its stars.", 12, MUTED)
 	_menu_box.add_child(HSeparator.new())
+	var buttons := HBoxContainer.new()
+	buttons.add_theme_constant_override("separation", 12)
+	_menu_box.add_child(buttons)
 	var map := _button("LEVELS", _show_level_map)
 	map.name = "LevelsButton"
-	_menu_box.add_child(map)
+	map.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	buttons.add_child(map)
 	var restart := _button("RESTART CAMPAIGN", _restart_campaign)
 	restart.name = "RestartButton"
-	_menu_box.add_child(restart)
+	restart.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	buttons.add_child(restart)
 	restart.grab_focus()
 
 
@@ -920,6 +1093,7 @@ func _begin_level_intro() -> void:
 	_apply_arrival(0.0)
 	boat.visible = not _boat_waits()
 	_update_countdown_display()
+	_show_title_card()
 
 
 func _advance_intro(delta: float) -> void:
@@ -984,6 +1158,8 @@ func _build_tour_and_feedback() -> void:
 	_banner.add_child(_banner_label)
 	_build_callout()
 	_build_showcase()
+	_build_title_card()
+	_build_finale_panel()
 	_boost_button = BoostButton.new()
 	_boost_button.name = "BoostButton"
 	_boost_button.position = Vector2(36, 452)
@@ -1007,6 +1183,10 @@ func _build_tour_and_feedback() -> void:
 
 func _reset_feedback() -> void:
 	_tour.clear()
+	_title_time = -1.0
+	if _title_card != null:
+		_title_card.visible = false
+	_stop_finale()
 	_banner_time = 0.0
 	_banner.visible = false
 	_banner_queue.clear()
@@ -1235,13 +1415,20 @@ func _next_showcase() -> void:
 			_showcase_text.text = "Your boat now carries %d survivors per trip." % boat.capacity
 			_seats.highlight_seat = boat.capacity - 1
 		ShopCatalog.Kind.SPEED:
-			_showcase_title.text = "ENGINE UPGRADED!"
+			_showcase_title.text = "TURBO ENGINE!" if _showcase_item == "speed_2" else "ENGINE UPGRADED!"
 			_showcase_text.text = "Your boat is now %d%% faster." % roundi(boat.speed_level * boat.speed_bonus_per_level * 100.0)
 			boat.process_mode = Node.PROCESS_MODE_ALWAYS
 			boat.showcase_exhaust = true
 		ShopCatalog.Kind.LIGHT:
-			_showcase_title.text = "BRIGHTER LIGHTHOUSE!"
-			_showcase_text.text = "The beam now reaches further and covers more sea."
+			if _showcase_item == "light_2":
+				_showcase_title.text = "LIGHTHOUSE LENS!"
+				_showcase_text.text = "The beam now cuts through the darkest night."
+			else:
+				_showcase_title.text = "BRIGHTER LIGHTHOUSE!"
+				_showcase_text.text = "The beam now reaches further and covers more sea."
+		ShopCatalog.Kind.DINGHY:
+			_showcase_title.text = "RESCUE DINGHY READY!"
+			_showcase_text.text = "Click a lit survivor inside the orange ring: the dinghy fetches them."
 		_:
 			_showcase_title.text = "%s READY!" % String(entry.get("title", "UPGRADE")).to_upper()
 			_showcase_text.text = String(entry.get("detail", ""))
@@ -1261,6 +1448,9 @@ func _advance_showcase(delta: float) -> void:
 	elif kind == ShopCatalog.Kind.LIGHT:
 		focus = lighthouse.global_position
 		zoom_to = 1.5
+	elif kind == ShopCatalog.Kind.DINGHY:
+		focus = manager.dinghy.global_position
+		zoom_to = 1.6
 	var k := smoothstep(0.0, 0.6, _showcase_time) * (1.0 - smoothstep(SHOWCASE_SECONDS - 0.6, SHOWCASE_SECONDS, _showcase_time))
 	_camera.position = Vector2(576, 324).lerp(focus, k)
 	_camera.zoom = Vector2.ONE * lerpf(1.0, zoom_to, k)
@@ -1440,6 +1630,209 @@ func _update_go_display() -> void:
 	_countdown_number.modulate.a = clampf(fade * 1.6, 0.0, 1.0)
 
 
+## --- Levels 6-10: night, title card, flares, last signal, dinghy and the finale ---------------
+
+## The water follows the level's darkness (and the finale's dawn); redraw only when it changed.
+func _redraw_sea_if_needed() -> void:
+	var target := manager.darkness
+	if _finale_time >= 0.0:
+		target = lerpf(_finale_from, 0.0, smoothstep(0.0, 3.0, _finale_time))
+	if absf(target - _drawn_darkness) > 0.002:
+		_drawn_darkness = target
+		queue_redraw()
+
+
+func _build_title_card() -> void:
+	_title_card = _panel_at(Rect2(256, 468, 640, 84), PANEL)
+	_title_card.name = "LevelTitleCard"
+	var border := _style(Color(0.04, 0.09, 0.13, 0.9), GOLD, 10)
+	border.set_border_width_all(2)
+	_title_card.add_theme_stylebox_override("panel", border)
+	_title_card.visible = false
+	_hud.add_child(_title_card)
+	_title_heading = _label("", 21, GOLD)
+	_title_heading.name = "TitleHeading"
+	_title_heading.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_title_heading.position = Vector2(0, 10)
+	_title_heading.size = Vector2(640, 28)
+	_title_card.add_child(_title_heading)
+	_title_text = _label("", 15, TEXT)
+	_title_text.name = "TitleText"
+	_title_text.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_title_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_title_text.position = Vector2(16, 42)
+	_title_text.size = Vector2(608, 36)
+	_title_card.add_child(_title_text)
+
+
+## Levels with an opening line show it under the countdown; it stays a moment after GO, then fades.
+func _show_title_card() -> void:
+	if manager.level == null or manager.level.intro_text == "":
+		_title_time = -1.0
+		_title_card.visible = false
+		return
+	_title_heading.text = "LEVEL %d  ·  %s" % [manager.level_number, _level_title()]
+	_title_text.text = manager.level.intro_text
+	_title_time = 0.0
+	_title_card.visible = true
+	_title_card.modulate.a = 1.0
+
+
+func _advance_title_card(delta: float) -> void:
+	if _title_time < 0.0:
+		return
+	if _intro_active:
+		_title_card.modulate.a = 1.0
+		return
+	if not _paused:
+		_title_time += delta
+	# Once play has started it is see-through, so a survivor under it is never fully hidden.
+	_title_card.modulate.a = 0.8 * clampf(1.0 - (_title_time - TITLE_HOLD_SECONDS) / TITLE_FADE_SECONDS, 0.0, 1.0)
+	if _title_time >= TITLE_HOLD_SECONDS + TITLE_FADE_SECONDS:
+		_title_time = -1.0
+		_title_card.visible = false
+
+
+func _on_last_signal_raised(_survivor: Survivor) -> void:
+	_show_banner("ONE LAST SIGNAL!   Someone is still out there.", true)
+
+
+func _on_dinghy_delivered(_survivor: Survivor) -> void:
+	_float_text_at("Safe! The dinghy is back.", HudIcons.GOLD, manager.dinghy.global_position)
+
+
+## The lit survivor under the pointer, if the dinghy could be sent to someone there.
+func _dinghy_target_at(point: Vector2) -> Survivor:
+	if manager.dinghy == null or not manager.dinghy.enabled or not manager.round_active:
+		return null
+	var best: Survivor = null
+	var closest := DINGHY_CLICK_RADIUS
+	for survivor in manager.survivors:
+		if survivor.state != Survivor.State.ACTIVE or not survivor.discovered:
+			continue
+		var distance := survivor.global_position.distance_to(point)
+		if distance <= closest:
+			closest = distance
+			best = survivor
+	return best
+
+
+## A left click on a lit survivor sends the dinghy, or says why it cannot go.
+func _try_send_dinghy(point: Vector2) -> bool:
+	if _paused or _heart_freeze or _showcase_active or _intro_active:
+		return false
+	var target := _dinghy_target_at(point)
+	if target == null:
+		return false
+	match manager.dinghy_refusal(target):
+		"":
+			manager.dispatch_dinghy(target)
+		"busy":
+			_on_notification("The dinghy is already out. Wait until it is back at the harbor.", "warning")
+		"range":
+			_on_notification("Too far for the dinghy: it only reaches the orange ring around the harbor.", "warning")
+		_:
+			return false
+	return true
+
+
+## The bottom bar explains the dinghy while the pointer rests on a lit survivor.
+func _dinghy_hint() -> String:
+	var target := _dinghy_target_at(get_global_mouse_position())
+	if target == null:
+		return ""
+	match manager.dinghy_refusal(target):
+		"":
+			return "Click to send the dinghy  ·  survivor %02d  ·  air left %s" % [target.survivor_id, target.air_text()]
+		"busy":
+			return "The dinghy is out  ·  it takes one survivor at a time"
+		"range":
+			return "Survivor %02d is beyond the dinghy's reach  ·  fetch them with your boat" % target.survivor_id
+	return ""
+
+
+func _float_text_at(text: String, color: Color, where: Vector2) -> void:
+	var bubble := FloatingText.new(text, color)
+	var half := ThemeDB.fallback_font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x * 0.5 + 18.0
+	bubble.position = where + Vector2(0, -40)
+	bubble.position.x = clampf(bubble.position.x, 30.0 + half, 1122.0 - half)
+	$World.add_child(bubble)
+
+
+func _build_finale_panel() -> void:
+	_finale_panel = Control.new()
+	_finale_panel.name = "FinalePanel"
+	_finale_panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_finale_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_finale_panel.visible = false
+	_hud.add_child(_finale_panel)
+	var title := _label("DAWN BREAKS", 64, GOLD)
+	title.name = "FinaleTitle"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_constant_override("outline_size", 10)
+	title.add_theme_color_override("font_outline_color", INK)
+	title.position = Vector2(0, 180)
+	title.size = Vector2(1152, 80)
+	_finale_panel.add_child(title)
+	var line := _label("The longest night is over. The last light held.", 20, TEXT)
+	line.name = "FinaleText"
+	line.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	line.add_theme_constant_override("outline_size", 6)
+	line.add_theme_color_override("font_outline_color", INK)
+	line.position = Vector2(0, 268)
+	line.size = Vector2(1152, 30)
+	_finale_panel.add_child(line)
+
+
+## After the last delivery of Level 10: the night lifts, the beam sweeps once round the whole sea
+## and "DAWN BREAKS" rises, then the campaign summary. About five seconds, no input needed.
+func _start_finale() -> void:
+	# The stage belongs to the dawn: no leftover banner or title card.
+	_banner_time = 0.0
+	_banner_queue.clear()
+	_banner.visible = false
+	_title_time = -1.0
+	_title_card.visible = false
+	_finale_time = 0.0
+	_finale_from = manager.darkness
+	_finale_angle = lighthouse.beam_angle
+	_finale_panel.visible = true
+	_finale_panel.modulate.a = 0.0
+
+
+func _advance_finale(delta: float) -> void:
+	if _finale_time < 0.0:
+		return
+	_finale_time += delta
+	var night := lerpf(_finale_from, 0.0, smoothstep(0.0, 3.0, _finale_time))
+	lighthouse.set_darkness(night)
+	lighthouse.beam_angle = _finale_angle + TAU * smoothstep(0.0, 3.6, _finale_time)
+	lighthouse.queue_redraw()
+	_dawn = smoothstep(0.8, 3.4, _finale_time)
+	_finale_panel.modulate.a = clampf((_finale_time - 1.2) / 0.8, 0.0, 1.0)
+	queue_redraw()
+	if _finale_time >= FINALE_SECONDS:
+		_finish_finale()
+
+
+## Also used by tests to skip the animation.
+func _finish_finale() -> void:
+	if _finale_time < 0.0:
+		return
+	_finale_time = -1.0
+	_finale_panel.visible = false
+	_show_campaign_complete()
+
+
+## Leaves the dawn look behind (a new level, the map, a restart).
+func _stop_finale() -> void:
+	_finale_time = -1.0
+	_dawn = 0.0
+	if _finale_panel != null:
+		_finale_panel.visible = false
+	queue_redraw()
+
+
 func _open_menu(width: float = MENU_WIDTH) -> void:
 	_clear_menu()
 	_menu = Control.new()
@@ -1469,6 +1862,7 @@ func _open_menu(width: float = MENU_WIDTH) -> void:
 
 
 func _clear_menu() -> void:
+	_in_shop = false
 	_shop_feedback = null
 	_shop_widgets.clear()
 	_continue_button = null

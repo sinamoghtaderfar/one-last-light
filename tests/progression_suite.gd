@@ -7,8 +7,9 @@ extends SceneTree
 ## progress-bar callout, a full campaign and the restart. The boat is placed by hand; physics is
 ## the balance suite's job. Main's _process is off: the suite steps every animation itself.
 
-const COUNTS := [2, 3, 4, 5, 6]
-const LIVES := [1, 1, 2, 2, 3]
+## Survivors per level (a last signal included) and lives.
+const COUNTS := [2, 3, 4, 5, 6, 6, 7, 7, 8, 8]
+const LIVES := [1, 1, 2, 2, 3, 3, 3, 3, 3, 3]
 const DT := 1.0 / 60.0
 
 var checks: int = 0
@@ -94,6 +95,7 @@ func _deliver_everyone() -> void:
 	var guard := 0
 	while manager.round_active and guard < 40:
 		guard += 1
+		manager._check_last_signal() # (no frames pass here) the finale's last signal goes up when due
 		for person in manager.survivors:
 			if person.state != Survivor.State.ACTIVE or boat.is_full():
 				continue
@@ -151,8 +153,8 @@ func _card_state(id: String) -> String:
 # --- sections -------------------------------------------------------------------------------
 
 func _check_level_data() -> void:
-	_expect(manager.levels.size() == 5, "The campaign has exactly five levels")
-	for index in range(5):
+	_expect(manager.levels.size() == 10, "The campaign has exactly ten levels")
+	for index in range(10):
 		var level := manager.levels[index]
 		var label := "Level %d" % (index + 1)
 		_expect(level.level_number == index + 1 and level.survivor_count() == COUNTS[index], "%s has %d survivors" % [label, COUNTS[index]])
@@ -162,8 +164,13 @@ func _check_level_data() -> void:
 		_expect((level.first_sighting_message != "") == (index in [0, 2, 4]), "%s: a first-sighting warning only where the lives change (Levels 1, 3, 5)" % label)
 		_expect(level.show_progress_callout == (index < 2), "%s: the progress bar is explained only in Levels 1 and 2" % label)
 		_expect(not level.time_limit_enabled, "%s has no time limit" % label)
+		_expect(is_equal_approx(level.reward_scale, 1.0 if index < 5 else 1.5), "%s pays %s Light Points per star" % [label, "the normal" if index < 5 else "1.5 times the"])
+		_expect((level.darkness == 0.0 and level.flare_interval == 0.0 and level.intro_text == "" and level.air_order == LevelDefinition.AirOrder.NEAREST_FIRST) == (index < 5),
+			"%s: %s" % [label, "a clear night, no flares, no title card, nearest-first air as before" if index < 5 else "night, flares, a title card and most-urgent-first air"])
+		_expect(level.finale == (index == 9) and (level.last_signal_count() > 0) == (index == 9), "%s: %s" % [label, "the finale with one last signal" if index == 9 else "no finale"])
 	_expect(economy.points_for_stars == [0, 50, 100, 200], "One star is worth 50 points, two 100, three 200")
-	var unlocks := {"capacity_1": 4, "speed_1": 5, "boost": 5, "light_1": 6, "dinghy": 7, "speed_2": 8, "capacity_2": 9, "light_2": 10}
+	_expect(economy.points_for(3, 1.5) == 300 and economy.points_for(1, 1.5) == 75, "Levels 6-10 pay 75 / 150 / 300")
+	var unlocks := {"capacity_1": 3, "speed_1": 4, "boost": 5, "light_1": 6, "dinghy": 7, "speed_2": 8, "capacity_2": 9, "light_2": 10}
 	for id in unlocks:
 		_expect(int(ShopCatalog.item(id)["unlock_level"]) == unlocks[id], "%s unlocks at Level %d" % [ShopCatalog.title_of(id), unlocks[id]])
 	_expect(ShopCatalog.item("speed_2")["requires"] == "speed_1" and ShopCatalog.item("capacity_2")["requires"] == "capacity_1" and ShopCatalog.item("light_2")["requires"] == "light_1",
@@ -172,8 +179,9 @@ func _check_level_data() -> void:
 
 func _check_random_layouts() -> void:
 	var lighthouse := main.get("lighthouse") as Lighthouse
-	for index in range(5):
+	for index in range(10):
 		manager.load_level(index)
+		var spacing := manager.level.min_spacing
 		var seen: Array = []
 		var rules_ok := true
 		var budgets_ok := true
@@ -181,27 +189,31 @@ func _check_random_layouts() -> void:
 			manager.prepare_round()
 			var spots: Array = []
 			var air: Array = []
-			for person in manager.survivors:
+			for k in range(manager.survivors.size()):
+				var person := manager.survivors[k]
+				var is_signal := manager.level.survivors[k].last_signal
 				spots.append(person.position)
-				air.append(int(person.oxygen_duration))
+				if not is_signal:
+					air.append(int(person.oxygen_duration))
 				rules_ok = rules_ok and manager.layout.clearance(person.position) >= 40.0 \
 					and person.position.x >= 24.0 + SurvivorLayout.EDGE_MARGIN and person.position.x <= 1128.0 - SurvivorLayout.EDGE_MARGIN \
 					and person.position.y >= SurvivorLayout.TOP_LIMIT and person.position.y <= 568.0 - SurvivorLayout.EDGE_MARGIN \
 					and person.position.distance_to(harbor.global_position) <= SurvivorLayout.MAX_HARBOR_DISTANCE \
 					and person.position.distance_to(harbor.global_position) >= SurvivorLayout.HARBOR_GAP and person.position.distance_to(lighthouse.global_position) >= 120.0 \
-					and is_equal_approx(person.oxygen_remaining, person.oxygen_duration) and person.state == Survivor.State.ACTIVE
+					and is_equal_approx(person.oxygen_remaining, person.oxygen_duration) and person.state == (Survivor.State.DORMANT if is_signal else Survivor.State.ACTIVE)
 				for other in manager.survivors:
-					rules_ok = rules_ok and (other == person or other.position.distance_to(person.position) >= SurvivorLayout.MIN_SPACING)
+					rules_ok = rules_ok and (other == person or other.position.distance_to(person.position) >= spacing)
 			var authored: Array = []
 			for spec in manager.level.survivors:
-				authored.append(int(spec.oxygen_seconds))
+				if not spec.last_signal:
+					authored.append(int(spec.oxygen_seconds))
 			air.sort()
 			authored.sort()
 			for k in range(air.size()):
 				budgets_ok = budgets_ok and air[k] >= authored[k] and air[k] % 5 == 0
 			seen.append(spots)
 		_expect(seen[0] != seen[1] and seen[1] != seen[2], "Level %d: every attempt places the survivors somewhere new" % (index + 1))
-		_expect(rules_ok, "Level %d: every random spot is open water, 90 px inside the chart edges, 170 px from the others, 260-820 px from the harbor, clear of the lighthouse" % (index + 1))
+		_expect(rules_ok, "Level %d: every random spot is open water, 90 px inside the chart edges, %d px from the others, 260-820 px from the harbor, clear of the lighthouse" % [index + 1, spacing])
 		_expect(budgets_ok, "Level %d: every survivor gets at least the level's own air budget, raised in 5 s steps where the trip needs it" % (index + 1))
 
 
@@ -265,18 +277,37 @@ func _check_shop() -> void:
 	_expect(not manager.can_shop() and not manager.buy("capacity_1"), "The shop is closed during a level")
 	manager.economy.points = 0
 	_deliver_everyone()
-	_expect(manager.can_shop(), "After a won level the shop is open")
+	_expect(not manager.can_shop() and (_menu_node("ShopButton") as Button).disabled and _menu_node("UnlockPanel") == null,
+		"After Level 1 the shop is still closed (Levels 1 and 2 teach the basics)")
+	main.call("_show_shop")
+	_expect(_menu_node("ShopGrid") == null, "A closed shop cannot be opened")
+	# The first win of Level 2 opens the shop, with an announcement on the results screen.
+	_press("ContinueButton")
+	await _start()
+	_deliver_everyone()
+	_expect(manager.shop_just_opened and manager.unlocked_items == ["capacity_1"] and manager.can_shop(), "Winning Level 2 opens the shop and unlocks the Extra Seat")
+	_expect(_menu_node("UnlockPanel") != null and (_menu_node("UnlockTitle") as Label).text == "SHOP UNLOCKED!" and _menu_contains("Extra Seat (300)"),
+		"The results screen announces SHOP UNLOCKED! and names the Extra Seat")
+	_expect(not (_menu_node("ShopButton") as Button).disabled and (_menu_node("ShopButton") as Button).has_focus(), "The SHOP button is open and focused")
+	_expect(manager.points == 400 and manager.shop_status("capacity_1") == "", "Two perfect levels (400 points) can afford the Extra Seat right away")
 	_press("ShopButton")
 	_expect(_menu_node("ShopGrid") != null and (_menu_node("ShopGrid") as Control).get_child_count() == ShopCatalog.ITEMS.size(),
 		"The shop shows all %d items" % ShopCatalog.ITEMS.size())
-	var all_grey := true
+	_expect(_card_state("capacity_1") == "active" and _menu_contains("NEW  ·  Ready to buy"), "The Extra Seat is colourful and tagged NEW")
+	var rest_grey := true
 	for entry in ShopCatalog.ITEMS:
-		all_grey = all_grey and _card_state(entry["id"]) == "grey" and (_menu_node("BuyButton_%s" % entry["id"]) as Button).disabled
-	_expect(all_grey, "After Level 1 every item is grey and cannot be bought")
-	_expect((_menu_node("BuyButton_capacity_1") as Button).text == "LOCKED" and _menu_contains("Unlocks at Level 4"), "Locked items say when they unlock")
+		if entry["id"] != "capacity_1":
+			rest_grey = rest_grey and _card_state(entry["id"]) == "grey" and (_menu_node("BuyButton_%s" % entry["id"]) as Button).disabled
+	_expect(rest_grey, "Every other item is still grey")
+	_expect((_menu_node("BuyButton_speed_1") as Button).text == "LOCKED" and _menu_contains("Unlocks at Level 4"), "Locked items say when they unlock")
 	_press("ShopBack")
 	_expect(_menu_node("ContinueButton") != null, "BACK returns to the results screen")
-	# After Level 3 the Extra Seat unlocks; it lights up only once the points are there.
+	# A second win of Level 2 announces nothing again.
+	main.call("_begin_level_intro")
+	await _start()
+	_deliver_everyone()
+	_expect(not manager.shop_just_opened and manager.unlocked_items.is_empty() and _menu_node("UnlockPanel") == null, "Replaying Level 2 does not announce the shop again")
+	# The Extra Seat lights up only once the points are there.
 	await _win_level(3)
 	manager.economy.points = 250
 	main.call("_show_shop")
@@ -285,7 +316,8 @@ func _check_shop() -> void:
 	manager.economy.points = 600
 	main.call("_refresh_shop_ui")
 	_expect(_card_state("capacity_1") == "active" and not (_menu_node("BuyButton_capacity_1") as Button).disabled, "With enough points it turns colourful and active")
-	_expect(_card_state("speed_1") == "grey" and manager.shop_status("speed_1") == "level", "Faster Engine stays locked before Level 5")
+	_expect(_card_state("speed_1") == "active" and manager.shop_status("speed_1") == "", "After Level 3 the Faster Engine (Level 4) is buyable too")
+	_expect(_card_state("boost") == "grey" and manager.shop_status("boost") == "level", "The Oxygen Boost stays locked before Level 5")
 	_press("BuyButton_capacity_1")
 	_press("BuyButton_capacity_1") # A second press must not buy twice.
 	_expect(economy.owned.has("capacity_1") and economy.points == 300 and economy.purchases.size() == 1 and boat.capacity == 2,
@@ -441,7 +473,10 @@ func _card(number: int) -> Control:
 
 func _check_level_map() -> void:
 	main.call("_show_level_map")
-	_expect(_menu_node("LevelGrid") != null and (_menu_node("LevelGrid") as Control).get_child_count() == 5, "The level map shows all five levels")
+	_expect(_menu_node("LevelGrid") != null and (_menu_node("LevelGrid") as Control).get_child_count() == 10 and (_menu_node("LevelGrid") as GridContainer).columns == 5,
+		"The level map shows all ten levels in two rows of five")
+	_expect(_card(10).get_meta("state") == "locked" and (_menu_node("PlayButton_10") as Button).disabled, "Level 10 starts locked")
+	_expect((_menu_node("MapShopButton") as Button).disabled, "The map's shop button is closed at the start")
 	_expect(_card(1).get_meta("state") == "next" and _card(2).get_meta("state") == "locked" and (_menu_node("PlayButton_2") as Button).disabled,
 		"At the start only Level 1 is open (marked NEXT); Level 2 is locked")
 	main.call("_select_level", 3)
@@ -456,7 +491,7 @@ func _check_level_map() -> void:
 	_expect(_card(2).get_meta("state") == "next" and (_menu_node("PlayButton_2") as Button).text == "PLAY" and _card(3).get_meta("state") == "locked",
 		"Winning Level 1 opens Level 2 (NEXT); Level 3 stays locked")
 	_expect((_menu_node("PlayButton_1") as Button).text == "REPLAY", "A finished level can be replayed")
-	_expect(_menu_contains("Stars: 3 / 15"), "The map shows the total stars")
+	_expect(_menu_contains("Stars: 3 / 30"), "The map shows the total stars")
 	# Replay Level 1 from the map: no briefing the second time, and no new points for the same stars.
 	_press("PlayButton_1")
 	_expect(main.get("_tutorial_open") == false and main.get("_intro_active") == true, "Replaying Level 1 skips the briefing")
@@ -494,16 +529,18 @@ func _check_level_map() -> void:
 
 func _check_full_campaign_and_restart() -> void:
 	await _start()
-	for index in range(5):
+	for index in range(10):
 		_expect(manager.level_number == index + 1, "Campaign: Level %d is running" % (index + 1))
 		_deliver_everyone()
 		_expect(manager.result == RescueGameManager.Result.VICTORY, "Campaign: Level %d won" % (index + 1))
-		if index < 4:
+		if index < 9:
 			_press("ContinueButton")
 			await _start()
-	_expect(manager.campaign_complete and _menu_contains("ALL FIVE LEVELS COMPLETE") and _menu_contains("Stars: 15 / 15"),
-		"After Level 5 the campaign summary shows 15 of 15 stars")
-	_expect(economy.points == 1000 and economy.total_points_earned == 1000, "A perfect campaign earns 1000 Light Points")
+	_expect(manager.campaign_complete and main.get("_finale_time") >= 0.0 and _menu_node("ResultHeading") == null, "After Level 10 the dawn finale plays first")
+	main.call("_finish_finale")
+	_expect(manager.campaign_complete and _menu_contains("ALL TEN LEVELS COMPLETE") and _menu_contains("Stars: 30 / 30"),
+		"Then the campaign summary shows 30 of 30 stars")
+	_expect(economy.points == 2500 and economy.total_points_earned == 2500, "A perfect campaign earns 2500 Light Points (1000 + 5 x 300)")
 	_expect(_menu_node("ShopButton") == null and not manager.can_shop(), "There is no shop after the last level")
 	_press("RestartButton")
 	_expect(manager.level_number == 1 and economy.points == 0 and economy.owned.is_empty() and economy.best_stars.is_empty(),

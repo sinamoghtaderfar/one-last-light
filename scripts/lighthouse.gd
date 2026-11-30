@@ -10,19 +10,36 @@ extends Node2D
 @export var length_per_level: float = 110.0
 @export var width_per_level: float = 0.10
 
+## Night (LevelDefinition.darkness) shortens the authored beam to this share of its length. The
+## shop's light upgrades add their full length on top, so they matter most in the dark.
+const NIGHT_SHORTENING := 0.6
+
 var beam_angle: float = -PI
 var enabled: bool = true
+var light_level: int = 0
+## 1.0 in a clear night (Levels 1-5); smaller in the dark.
+var night_scale: float = 1.0
 var _base_length: float = -1.0
 var _base_width: float = -1.0
 
 
-func apply_light_level(light_level: int) -> void:
+func apply_light_level(level: int) -> void:
 	if _base_length < 0.0:
 		_base_length = beam_length
 		_base_width = beam_width
-	beam_length = _base_length + length_per_level * maxi(light_level, 0)
-	beam_width = _base_width + width_per_level * maxi(light_level, 0)
+	light_level = maxi(level, 0)
+	beam_length = _base_length * night_scale + length_per_level * light_level
+	beam_width = _base_width + width_per_level * light_level
 	queue_redraw()
+
+
+## 0 = clear night (the authored beam), 1 = pitch dark (the authored part of the beam at 40%).
+func set_darkness(darkness: float) -> void:
+	var factor := 1.0 - NIGHT_SHORTENING * clampf(darkness, 0.0, 1.0)
+	if is_equal_approx(factor, night_scale) and _base_length >= 0.0:
+		return
+	night_scale = factor
+	apply_light_level(light_level)
 
 
 func _process(delta: float) -> void:
