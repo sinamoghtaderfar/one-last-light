@@ -111,6 +111,12 @@ func is_critical() -> bool:
 	return oxygen_remaining <= critical_seconds()
 
 
+## The marker, the air bar and the "AIR m:ss" readout under it, in global coordinates: the area a
+## tutorial panel must leave clear so the air left stays readable.
+func readout_rect() -> Rect2:
+	return Rect2(global_position + Vector2(-32, -16), Vector2(64, 58))
+
+
 ## Remaining air as the player reads it: "1:52", "0:07".
 func air_text() -> String:
 	var seconds := ceili(oxygen_remaining)

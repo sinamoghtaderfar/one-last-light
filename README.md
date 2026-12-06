@@ -53,6 +53,15 @@ The boat starts with **one seat**, and every level can be finished — with thre
 
 **How long messages stay.** Temporary messages stay long enough to read: the notice line in the bottom bar and the gold banner stay 5–7 seconds, longer text longer (`reading_seconds` in `main.gd`). A newer notice replaces the old one on the same line, so they never stack; a less urgent one waits 2.5 s after an urgent one, as before. The banner and the Level 1–2 progress-bar callout share the spot under the top bar: a banner that is up when the callout comes waits and shows again, in full, afterwards. A banner still running when a level ends is not left behind the results.
 
+**Nothing covers anything else.**
+- **Tour panels.** The Level 1 MOVE YOUR BOAT panel and the E prompts sit over the boat. If that would cover something, they sit under the boat instead: the gold banner, the progress callout, the title card, or a survivor's AIR readout. A prompt is also pushed further down past a readout. MOVE YOUR BOAT then stays under the boat until it goes, even after the banner has faded. In the rare case where neither side is clear, it takes the side that covers less.
+- **Speech bubbles.** The "Bye!" bubble at the harbor rises from just above the HARBOR sign, and above BRING THEM HERE while the harbor calls. Near the top of the chart, while the banner or the callout is up, a bubble sits under the boat and points up at it. Bubbles stay inside the chart even while they pop in.
+- **Oxygen Boost hint.** It normally sits beside its button. If it would cover a survivor's AIR readout, it moves lower beside the button or above it, wherever covers least. Survivors still hidden in the dark do not count, so the hint never gives them away.
+- **Heart-break caption.** It sits lower and outlined, clear of the LIGHTHOUSE label.
+- **Bottom line.** It is emptied when a new attempt starts or the level is left, so the last attempt's news never sits under the countdown.
+
+None of this changes how long anything stays on screen.
+
 ### Night, flares and the last signal (Levels 6–10)
 
 - **Night** (`darkness`, `darkness_end`, `darkness_ramp_seconds`). Darkness *d* shortens the authored part of the beam to (1 − 0.6 *d*) of its 660 px and darkens the water. Light upgrades add their full length on top (+110 px each), so they matter most in the dark: in Level 6 the Brighter Lighthouse turns a 422 px beam into 532 px, enough to reach every corner; in Level 10 at full dark the Lens keeps 484 px instead of 264. Levels 1–5 have darkness 0 and the full beam.
