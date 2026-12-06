@@ -1,12 +1,19 @@
 class_name BoostButton
 extends Control
 ## Level HUD: the armed Oxygen Boost. Click to use it. It shakes and shows a hint every time a
-## survivor's heart turns red, until it is used.
+## survivor's heart turns red, until it is used. While nobody is in the water it is greyed out and
+## a click does nothing (set_usable).
 
 signal activated
 
 const SIZE := Vector2(76, 86)
+const USABLE_TIP := "Oxygen Boost: +15 s for everyone in the water"
+const WAITING_TIP := "Oxygen Boost: nobody is in the water right now. It is kept for later."
+## Greyed and faded while it cannot be used.
+const WAITING_TINT := Color(0.62, 0.66, 0.68, 0.5)
 
+## False while nobody is in the water: drawn greyed out, and a click does not activate it.
+var usable: bool = true
 var _shake: float = 0.0
 var _hint: float = 0.0
 var _time: float = 0.0
@@ -17,7 +24,21 @@ func _init() -> void:
 	size = SIZE
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	tooltip_text = "Oxygen Boost: +15 s for everyone in the water"
+	tooltip_text = USABLE_TIP
+
+
+## Greys the button out (and lets clicks do nothing) while there is nobody to give the air to.
+func set_usable(value: bool) -> void:
+	if usable == value:
+		return
+	usable = value
+	self_modulate = Color.WHITE if usable else WAITING_TINT
+	mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if usable else Control.CURSOR_ARROW
+	tooltip_text = USABLE_TIP if usable else WAITING_TIP
+	if not usable: # A hint to click it would now be wrong.
+		_shake = 0.0
+		_hint = 0.0
+	queue_redraw()
 
 
 func nudge() -> void:
@@ -44,7 +65,8 @@ func advance(delta: float) -> void:
 func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		accept_event()
-		activated.emit()
+		if usable:
+			activated.emit()
 
 
 func _draw() -> void:
