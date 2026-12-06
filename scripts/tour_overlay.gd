@@ -2,7 +2,8 @@ class_name TourOverlay
 extends Node2D
 ## Level 1 guided tour, drawn in screen space just under the HUD. Two independent parts:
 ## - the movement hint: the screen dims except a spotlight on the boat, and a panel above the
-##   boat shows the WASD and arrow keys until the player first steers;
+##   boat shows the WASD and arrow keys until the player first steers, and for at least
+##   MIN_MOVE_SECONDS (an earlier steer is remembered; steering itself is never held back);
 ## - the E prompt: a small key-cap bubble above the boat ("pick up" / "drop off").
 ## Neither takes input. advance() is public so tests can step it by hand.
 
@@ -20,11 +21,17 @@ const MOVE_PANEL := Vector2(330, 128)
 const PROMPT_PANEL := Vector2(300, 46)
 const FADE_IN := 0.45
 const FADE_OUT := 0.35
+## The movement hint stays at least this long after it appears, even if the player steers at once.
+const MIN_MOVE_SECONDS := 5.0
 
 var boat: Node2D
 ## Movement hint: 0 = hidden, fades towards 1 while shown.
 var move_alpha: float = 0.0
 var move_showing: bool = false
+## Seconds the movement hint has been up (counted in advance(), so not while the tour is paused).
+var move_shown_seconds: float = 0.0
+## The player has steered; the hint goes as soon as it has been up MIN_MOVE_SECONDS.
+var move_done: bool = false
 var prompt_text: String = ""
 var prompt_alpha: float = 0.0
 var _shown_prompt: String = ""
@@ -37,11 +44,19 @@ func _ready() -> void:
 
 func show_move_hint() -> void:
 	move_showing = true
+	move_shown_seconds = 0.0
+	move_done = false
 	queue_redraw()
 
 
+## The player has steered. Remembered, so it never has to be repeated: the hint fades out now if it
+## has been up MIN_MOVE_SECONDS, otherwise as soon as it has.
 func dismiss_move_hint() -> void:
-	move_showing = false
+	if not move_showing:
+		return
+	move_done = true
+	if move_shown_seconds >= MIN_MOVE_SECONDS:
+		move_showing = false
 
 
 func is_move_hint_visible() -> bool:
@@ -58,6 +73,8 @@ func set_prompt(text: String) -> void:
 func clear() -> void:
 	move_showing = false
 	move_alpha = 0.0
+	move_shown_seconds = 0.0
+	move_done = false
 	prompt_text = ""
 	prompt_alpha = 0.0
 	_shown_prompt = ""
@@ -66,6 +83,10 @@ func clear() -> void:
 
 func advance(delta: float) -> void:
 	_time += delta
+	if move_showing:
+		move_shown_seconds += delta
+		if move_done and move_shown_seconds >= MIN_MOVE_SECONDS:
+			move_showing = false
 	move_alpha = move_toward(move_alpha, 1.0 if move_showing else 0.0, delta / (FADE_IN if move_showing else FADE_OUT))
 	prompt_alpha = move_toward(prompt_alpha, 1.0 if prompt_text != "" else 0.0, delta / 0.2)
 	queue_redraw()

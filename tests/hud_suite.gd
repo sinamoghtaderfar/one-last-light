@@ -11,7 +11,10 @@ extends SceneTree
 ## - how long the notice line and the gold banner stay (5-7 s, by length), that a less urgent
 ##   notice still cannot cover a fresh urgent one, and that the banner never shares its spot
 ##   with the Level 1 progress callout;
-## - the LEVEL COMPLETE screen of Levels 1-9: no star reasons, no survivor count, evenly stacked.
+## - the LEVEL COMPLETE screen of Levels 1-9: no star reasons, no survivor count, evenly stacked;
+## - Level 1's MOVE YOUR MOUSE and MOVE YOUR BOAT hints stay at least 5 s however soon the player
+##   acts, remember an early action, still react at once after 5 s, pause with the game, restart
+##   on a retry, and never hold back aiming or steering.
 ## Main's _process is off; the suite steps every animation by hand.
 
 const STEP := 1.0 / 60.0
@@ -63,6 +66,10 @@ func _run() -> void:
 	await _check_banner_waits_for_callout()
 	await _boot(1)
 	await _check_results_screens()
+	await _boot(1)
+	await _check_mouse_hint_minimum()
+	await _boot(1)
+	await _check_boat_hint_minimum()
 	_finish()
 
 
@@ -166,6 +173,30 @@ func _top_panel() -> Control:
 	return (main.get("_hud") as CanvasLayer).get_child(0) as Control
 
 
+## Steps the MOVE YOUR MOUSE cue by hand (no frames pass, so nothing else moves it on).
+func _step_cue(seconds: float) -> void:
+	var cue := main.get("_cue") as MouseCue
+	for i in range(roundi(seconds / STEP)):
+		cue._process(STEP)
+
+
+## A real mouse motion pushed through the viewport, as the player's mouse would send it.
+func _move_mouse_to(point: Vector2) -> void:
+	var motion := InputEventMouseMotion.new()
+	motion.position = point
+	motion.global_position = point
+	root.push_input(motion, true)
+
+
+## Level 1 lost on purpose, the heart-break played, then RETRY LEVEL 1 and its countdown.
+func _lose_and_retry() -> void:
+	_lose(manager.survivors[0])
+	_step_heart_break()
+	var retry := (main.get("_menu") as Control).find_child("ReplayButton", true, false) as Button
+	retry.pressed.emit()
+	_launch()
+
+
 ## Steps main's whole _process (the notice line counts down there).
 func _step_main(seconds: float) -> void:
 	for i in range(roundi(seconds / STEP)):
@@ -266,10 +297,12 @@ func _check_level_one_tour() -> void:
 	_expect(tour.visible and tour.move_alpha > 0.9 and tour.prompt_text == "", "The screen dims around the boat and the hint is fully shown, with no E prompt yet")
 	_step_tour(2.0)
 	_expect(tour.move_showing, "The hint waits for the player")
+	_step_tour(3.0)
+	_expect(tour.move_showing and not tour.move_done, "Past its 5-second minimum it still waits for the player")
 	Input.action_press("move_left")
 	_step_tour(STEP)
 	Input.action_release("move_left")
-	_expect(not tour.move_showing, "The first steering key dismisses the hint")
+	_expect(not tour.move_showing, "After the minimum, the first steering key dismisses the hint at once")
 	_step_tour(0.5)
 	_expect(tour.move_alpha == 0.0, "The dim and the hint fade out")
 
@@ -559,6 +592,149 @@ func _check_results_screens() -> void:
 
 # --- utilities ------------------------------------------------------------------------------
 
+## MOVE YOUR MOUSE: a mouse move straight away counts at once for the game (the boat's wait starts)
+## and is remembered by the cue, which still stays 5 s from when it appeared and then fades by
+## itself. Aiming is never held back; the 5 s stop with the game; a retry starts afresh; and a move
+## after 5 s lets the cue go at once.
+func _check_mouse_hint_minimum() -> void:
+	sections_started += 1
+	var cue := main.get("_cue") as MouseCue
+	var lighthouse := main.get("lighthouse") as Lighthouse
+	_launch()
+	_expect(cue.is_playing() and cue.hold and main.get("_awaiting_mouse") == true,
+		"Level 1: MOVE YOUR MOUSE starts with the round and waits for the mouse")
+	_step_cue(cue.start_delay) # The GO! flash clears; the cue starts to appear (its 5 s count from here).
+	_step_cue(0.4)
+	_expect(cue.visible and cue.modulate.a > 0.99, "0.4 s after it appears the cue is fully shown")
+	var anchor: Vector2 = main.get("_mouse_anchor")
+	_move_mouse_to(anchor + Vector2(120, 40))
+	_expect(main.get("_awaiting_mouse") == false and is_equal_approx(main.get("_boat_delay"), manager.level.boat_delay_after_mouse),
+		"A real mouse move then counts at once: the boat's %.0f s wait starts immediately" % manager.level.boat_delay_after_mouse)
+	_expect(cue.is_playing() and not cue.hold and cue.modulate.a > 0.99,
+		"Immediate mouse movement does not dismiss MOVE YOUR MOUSE: the move is remembered and the cue stays")
+	var callout := main.get("_callout") as Panel
+	var cue_box := cue.get_global_transform_with_canvas() * cue.box_rect()
+	var island_top := lighthouse.get_global_transform_with_canvas().origin.y - 55.0 # The island's halo.
+	_expect(callout.visible and cue_box.position.y >= callout.get_global_rect().end.y + 3.0 and cue_box.end.y < island_top and SCREEN.encloses(cue_box),
+		"The progress callout, now up at the same time, sits above the cue without touching it (gap %.0f px), and the cue stays clear of the island" % (cue_box.position.y - callout.get_global_rect().end.y))
+
+	# Aiming while the cue is up: the beam turns towards the pointer at full speed.
+	var wanted := (lighthouse.get_global_mouse_position() - lighthouse.global_position).angle()
+	lighthouse.beam_angle = wanted + PI * 0.75
+	lighthouse._process(0.1)
+	var gap := absf(wrapf(lighthouse.beam_angle - wanted, -PI, PI))
+	_expect(lighthouse.enabled and lighthouse.is_processing() and lighthouse.can_process() and is_equal_approx(gap, PI * 0.75 - lighthouse.rotation_speed * 0.1),
+		"While the cue is up the lighthouse aims at the mouse as usual (turned %.2f rad in 0.1 s)" % (PI * 0.75 - gap))
+
+	# Paused: the cue's 5 s stop with the game.
+	_step_cue(1.0) # 1.4 s after it appeared
+	var before := cue.elapsed
+	main.call("_toggle_pause")
+	for i in range(30):
+		await process_frame
+	_expect(cue.elapsed == before and not cue.can_process() and cue.is_playing(), "While paused the cue's minimum time does not run")
+	main.call("_toggle_pause")
+
+	_step_cue(3.5) # 4.9 s after it appeared, no further mouse movement
+	_expect(cue.is_playing() and cue.modulate.a > 0.99, "4.9 s after it appeared the cue is still fully shown")
+	_step_cue(0.4) # 5.3 s
+	_expect(cue.is_playing() and cue.modulate.a < 0.99, "From 5 s it fades out by itself: the early move did not have to be repeated")
+	_step_cue(0.5) # 5.8 s
+	_expect(not cue.is_playing() and not cue.visible, "and it is gone 0.7 s later")
+	_expect(is_equal_approx(main.get("_boat_delay"), manager.level.boat_delay_after_mouse),
+		"The cue never touched the boat's wait (still counted from the first move)")
+
+	# A retry starts the cue and its minimum afresh: nothing of the earlier move is carried over.
+	_lose_and_retry()
+	_expect(cue.is_playing() and cue.hold and is_equal_approx(cue.elapsed, -cue.start_delay) and main.get("_awaiting_mouse") == true,
+		"After a retry the cue starts again from the beginning and waits for the mouse")
+	_step_cue(cue.start_delay + 6.0)
+	_expect(cue.is_playing() and cue.modulate.a > 0.99, "Without a mouse move it stays past 5 s, waiting for the player")
+	anchor = main.get("_mouse_anchor")
+	_move_mouse_to(anchor + Vector2(-90, 60))
+	_step_cue(0.3)
+	_expect(main.get("_awaiting_mouse") == false and cue.is_playing() and cue.modulate.a < 0.99,
+		"A mouse move after 5 s dismisses the cue at once: it starts fading straight away")
+	_step_cue(0.5)
+	_expect(not cue.is_playing(), "and it is gone after its 0.7 s fade")
+	sections_done += 1
+
+
+## MOVE YOUR BOAT: a real WASD or arrow key straight away steers the boat at once and is remembered
+## by the hint, which stays 5 s from when it appeared and then goes by itself. The 5 s stop with
+## the game, a retry starts afresh, and a key after 5 s dismisses the hint at once.
+func _check_boat_hint_minimum() -> void:
+	sections_started += 1
+	_launch()
+	_bring_boat_in()
+	_expect(boat.controls_enabled and tour.move_showing and tour.move_shown_seconds == 0.0 and not tour.move_done,
+		"Level 1: MOVE YOUR BOAT appears when the boat has arrived")
+	var moved := await _hold_key(KEY_A, 20)
+	_expect(moved.x < -2.0 and boat.velocity.x < 0.0, "The A key straight away steers the boat at once (%.0f px in 20 frames)" % -moved.x)
+	_expect(tour.move_showing and tour.move_done,
+		"Immediate WASD input does not dismiss MOVE YOUR BOAT: the key is remembered and the hint stays")
+
+	# Paused: the hint's 5 s stop with the game.
+	var shown := tour.move_shown_seconds
+	main.call("_toggle_pause")
+	for i in range(60):
+		main.call("_advance_tour", STEP)
+	_expect(tour.move_shown_seconds == shown and tour.move_showing, "While paused the hint's minimum time does not run")
+	main.call("_toggle_pause")
+
+	_step_tour(4.5)
+	_expect(tour.move_shown_seconds < 5.0 and tour.move_showing and tour.move_alpha > 0.99 and tour.prompt_text == "",
+		"%.2f s after it appeared the hint is still fully shown (and no E prompt yet)" % tour.move_shown_seconds)
+	_step_tour(0.25)
+	_expect(not tour.move_showing, "Once it has been up 5 s it goes by itself: the key did not have to be pressed again")
+	_step_tour(0.4)
+	_expect(tour.move_alpha == 0.0, "The dim and the hint fade out as before")
+
+	# A retry starts the hint and its minimum afresh: nothing of the earlier key is carried over.
+	_lose_and_retry()
+	_expect(not tour.move_showing and not tour.move_done and tour.move_shown_seconds == 0.0, "After a retry the hint is reset")
+	_bring_boat_in()
+	_expect(tour.move_showing and not tour.move_done and tour.move_shown_seconds == 0.0, "The retried level shows it again from the beginning")
+	moved = await _hold_key(KEY_RIGHT, 6)
+	_expect(moved.x > 0.0 and tour.move_showing and tour.move_done,
+		"Immediate arrow input steers at once and does not dismiss the hint either: it is remembered")
+	_step_tour(4.7)
+	_expect(tour.move_shown_seconds < 5.0 and tour.move_showing, "It stays until it has been up 5 s")
+	_step_tour(0.25)
+	_expect(not tour.move_showing, "Then it goes by itself")
+
+	# Once more: no key for 5 s, then a key after the minimum dismisses it at once.
+	_lose_and_retry()
+	_bring_boat_in()
+	_step_tour(5.5)
+	_expect(tour.move_showing and not tour.move_done, "Without steering it stays past 5 s, waiting for the player")
+	moved = await _hold_key(KEY_UP, 1)
+	_expect(not tour.move_showing, "An arrow key after 5 s dismisses the hint at once")
+	sections_done += 1
+
+
+## Holds a real key (as a physical key event) for some physics frames while the tour is stepped
+## alongside, then lets go. Returns how far the boat moved meanwhile.
+func _hold_key(keycode: Key, frames: int) -> Vector2:
+	var start := boat.global_position
+	_key(keycode, true)
+	for i in range(frames):
+		await physics_frame
+		main.call("_advance_tour", STEP)
+	_key(keycode, false)
+	await physics_frame
+	return boat.global_position - start
+
+
+func _key(keycode: Key, pressed: bool) -> void:
+	var key := InputEventKey.new()
+	key.keycode = keycode
+	key.physical_keycode = keycode
+	key.pressed = pressed
+	Input.parse_input_event(key)
+	Input.flush_buffered_events()
+
+
 func _expect(condition: bool, description: String) -> void:
 	checks += 1
 	if condition:
@@ -570,7 +746,7 @@ func _expect(condition: bool, description: String) -> void:
 
 func _finish() -> void:
 	Input.action_release("move_left")
-	_expect(sections_started == sections_done and sections_done >= 10, "Every test section ran to its end (%d of %d)" % [sections_done, sections_started])
+	_expect(sections_started == sections_done and sections_done >= 12, "Every test section ran to its end (%d of %d)" % [sections_done, sections_started])
 	print("HUD SUITE: %d/%d checks passed" % [checks - failures.size(), checks])
 	if is_instance_valid(main):
 		main.queue_free()
