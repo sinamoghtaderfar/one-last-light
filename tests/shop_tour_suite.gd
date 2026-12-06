@@ -51,8 +51,8 @@ func _check_unlock_panel() -> void:
 	await _win_level_two()
 	var panel := _menu_node("UnlockPanel") as Control
 	_expect(panel != null and _text("UnlockTitle") == "SHOP UNLOCKED!", "Winning Level 2 shows SHOP UNLOCKED!")
-	_expect(_text("UnlockText") == "Upgrade your boat with Light Points!" and _text("UnlockOffer") == "Extra Seat available — 300 LP",
-		"Two short lines: what the shop is for, and the Extra Seat for 300 LP")
+	_expect(_text("UnlockText") == "Upgrade your boat with Light Points!" and _text("UnlockOffer") == "Boat Capacity available — 300 LP",
+		"Two short lines: what the shop is for, and Boat Capacity for 300 LP")
 	var labels := panel.find_children("*", "Label", true, false) if panel != null else []
 	var longest := 0
 	for label: Label in labels:
@@ -104,48 +104,51 @@ func _check_full_tour() -> void:
 	_expect(hole.encloses((_menu_node("BankLabel") as Control).get_global_rect()) and hole.size.x < 400.0, "The spotlight hugs the balance (%d px wide)" % hole.size.x)
 	_expect(_dimmed_alpha(spot) > 0.99, "The background is dimmed")
 	# Blocked: a real click on BUY or BACK, and their pressed signals.
-	await _click(_menu_node("BuyButton_capacity_1") as Control)
+	await _click(_menu_node("BuyButton_capacity") as Control)
 	await _click(_menu_node("ShopBack") as Control)
-	_expect(not economy.owned.has("capacity_1") and economy.points == points_before and _menu_node("ShopGrid") != null, "Clicks on BUY and BACK through the overlay do nothing")
-	_press("BuyButton_capacity_1")
+	_expect(not economy.owns("capacity") and economy.points == points_before and _menu_node("ShopGrid") != null, "Clicks on BUY and BACK through the overlay do nothing")
+	_press("BuyButton_capacity")
 	_press("ShopBack")
-	_expect(not economy.owned.has("capacity_1") and _menu_node("ShopGrid") != null, "Even their pressed signals are refused while a tooltip is up")
-	_expect((_menu_node("BuyButton_capacity_1") as Button).focus_mode == Control.FOCUS_NONE and (_menu_node("ShopBack") as Button).focus_mode == Control.FOCUS_NONE,
+	_expect(not economy.owns("capacity") and _menu_node("ShopGrid") != null, "Even their pressed signals are refused while a tooltip is up")
+	_expect((_menu_node("BuyButton_capacity") as Button).focus_mode == Control.FOCUS_NONE and (_menu_node("ShopBack") as Button).focus_mode == Control.FOCUS_NONE,
 		"Shop buttons cannot take keyboard focus behind the tooltip")
 	_expect((_menu_node("ShopTourNext") as Button).has_focus(), "NEXT has the keyboard focus")
 	# Step 2 by a real click on NEXT.
 	await _click(_menu_node("ShopTourNext") as Control)
-	_expect(_tour() == 2 and spot.target == _menu_node("ShopCard_capacity_1"), "Clicking NEXT moves the spotlight to the Extra Seat")
+	_expect(_tour() == 2 and spot.target == _menu_node("ShopCard_capacity"), "Clicking NEXT moves the spotlight to Boat Capacity")
 	await _frames(2)
-	var card := (_menu_node("ShopCard_capacity_1") as Control).get_global_rect()
+	var card := (_menu_node("ShopCard_capacity") as Control).get_global_rect()
 	_expect(not (spot.get("_hole") as Rect2).encloses(card), "The spotlight glides there (not a jump)")
 	await _frames(30)
 	_expect((spot.get("_hole") as Rect2).encloses(card) and spot.is_blocking(), "and settles around the card, the rest still dimmed")
-	_expect(_text("ShopTourText") == "Buy an extra seat to rescue two people at once!" and _menu_node("ShopTourGotIt") != null and _text("ShopTourStep") == "2 / 2",
-		"Step 2: \"Buy an extra seat to rescue two people at once!\" with GOT IT")
-	_expect(_menu_node("ShopTourNote") == null, "With 400 points there is no note about missing points")
+	_expect(_text("ShopTourText") == "Upgrade Boat Capacity to rescue two people at once!" and _menu_node("ShopTourGotIt") != null and _text("ShopTourStep") == "2 / 2",
+		"Step 2: \"Upgrade Boat Capacity to rescue two people at once!\" with GOT IT")
+	_expect(_text("ShopTourNote") == "Upgrades have levels. Each level costs more than the last, up to MAX LEVEL.",
+		"Its note explains levels, rising prices and MAX LEVEL, and with 400 points says nothing about missing points")
 	tip = _menu_node("ShopTourTip") as Control
 	_expect(SCREEN.encloses(tip.get_global_rect()) and not tip.get_global_rect().intersects(spot.get("_hole")), "Its tooltip is on screen and beside the card")
-	await _click(_menu_node("BuyButton_capacity_1") as Control)
-	_expect(not economy.owned.has("capacity_1"), "The spotlit card's BUY still cannot be clicked through the overlay")
+	await _click(_menu_node("BuyButton_capacity") as Control)
+	_expect(not economy.owns("capacity"), "The spotlit card's BUY still cannot be clicked through the overlay")
 	# Step 3: the shop works normally.
 	await _click(_menu_node("ShopTourGotIt") as Control)
 	_expect(_tour() == 3 and not spot.is_blocking() and spot.mouse_filter == Control.MOUSE_FILTER_IGNORE, "GOT IT removes the overlay")
-	_expect(spot.target == _menu_node("ShopCard_capacity_1") and spot.tip == null, "The tooltip goes; a gentle highlight stays on the Extra Seat")
+	_expect(spot.target == _menu_node("ShopCard_capacity") and spot.tip == null, "The tooltip goes; a gentle highlight stays on Boat Capacity")
 	await _frames(20)
 	_expect(_menu_node("ShopTourTip") == null and _dimmed_alpha(spot) < 0.01, "The tooltip has faded out and the dim is gone")
-	_expect((_menu_node("BuyButton_capacity_1") as Button).has_focus() and (_menu_node("ShopBack") as Button).focus_mode == Control.FOCUS_ALL, "BUY has the focus; BACK is reachable again")
-	await _click(_menu_node("BuyButton_capacity_1") as Control)
-	_expect(economy.owned.has("capacity_1") and economy.points == points_before - 300 and boat.capacity == 2, "A real click on BUY buys the Extra Seat (300 LP, two seats)")
+	_expect((_menu_node("BuyButton_capacity") as Button).has_focus() and (_menu_node("ShopBack") as Button).focus_mode == Control.FOCUS_ALL, "BUY has the focus; BACK is reachable again")
+	await _click(_menu_node("BuyButton_capacity") as Control)
+	_expect(economy.level_of("capacity") == 1 and economy.points == points_before - 300 and boat.capacity == 2, "A real click on UPGRADE buys Boat Capacity level 1 (300 LP, two seats)")
 	_expect(_tour() == 0 and spot.target == null, "Buying ends the tour")
 	var banner := _menu_node("ShopCelebration") as Label
-	_expect(banner != null and banner.text == "EXTRA SEAT UNLOCKED!" and spot.is_celebrating(), "\"EXTRA SEAT UNLOCKED!\" celebrates the purchase")
-	_expect(_menu_contains("Extra Seat bought!"), "The usual purchase line is shown too")
+	_expect(banner != null and banner.text == "BOAT CAPACITY LEVEL 1!" and spot.is_celebrating(), "\"BOAT CAPACITY LEVEL 1!\" celebrates the purchase")
+	_expect(_menu_contains("Boat Capacity is now level 1/2!"), "The usual purchase line is shown too")
+	_expect((_menu_node("BuyButton_capacity") as Button).text == "UPGRADE  ·  450 POINTS" and _text_of_card("capacity", "Tier") == "LEVEL 1/2",
+		"The card moves on to the next tier at once: LEVEL 1/2, UPGRADE · 450 POINTS")
 	await _frames(15)
 	_expect(banner.modulate.a > 0.9 and SCREEN.encloses(banner.get_global_rect()), "The banner pops in, on screen")
 	await _frames(135)
 	_expect(is_instance_valid(banner) and banner.modulate.a > 0.9 and spot.is_celebrating(), "It is still fully readable after 2.5 seconds")
-	var bought := (_menu_node("ShopCard_capacity_1") as Control).get_global_rect()
+	var bought := (_menu_node("ShopCard_capacity") as Control).get_global_rect()
 	_expect(bought.grow(8.0).encloses(banner.get_global_rect()) and banner.mouse_filter == Control.MOUSE_FILTER_IGNORE,
 		"It stays on the bought card and lets clicks through")
 	await _frames(160)
@@ -168,8 +171,8 @@ func _check_skip() -> void:
 	_expect(_tour() == 0 and _spot().target == null and not _spot().is_blocking(), "Clicking SKIP ends it at once, without the highlight step")
 	await _frames(20)
 	_expect(_menu_node("ShopTourTip") == null and (_menu_node("ShopBack") as Button).focus_mode == Control.FOCUS_ALL, "The tooltip is gone and the shop works")
-	_press("BuyButton_capacity_1")
-	_expect(economy.owned.has("capacity_1"), "Buying works normally after skipping")
+	_press("BuyButton_capacity")
+	_expect(economy.owns("capacity"), "Buying works normally after skipping")
 	_press("ShopBack")
 	_press("ShopButton")
 	await _frames(3)
@@ -190,7 +193,7 @@ func _check_escape_and_keyboard() -> void:
 	enter.pressed = false
 	root.push_input(enter)
 	await _frames(2)
-	_expect(_tour() == 2 and not economy.owned.has("capacity_1"), "Enter presses NEXT (never a shop button)")
+	_expect(_tour() == 2 and not economy.owns("capacity"), "Enter presses NEXT (never a shop button)")
 	var escape := InputEventAction.new()
 	escape.action = "ui_cancel"
 	escape.pressed = true
@@ -231,10 +234,11 @@ func _check_from_map_and_short_on_points() -> void:
 	await _frames(3)
 	_expect(_menu_node("ShopGrid") != null and _tour() == 1, "The tour also runs when the first visit is from the level map")
 	_press("ShopTourNext")
-	_expect(_text("ShopTourNote") == "It costs 300 LP. Win more stars to earn the rest.", "Short on points: step 2 says what is missing")
+	_expect(_text("ShopTourNote") == "Upgrades have levels. Each level costs more than the last, up to MAX LEVEL. The first level costs 300 LP. Win more stars to earn the rest.",
+		"Short on points: step 2 also says what is missing")
 	_press("ShopTourGotIt")
 	await _frames(3)
-	_expect((_menu_node("BuyButton_capacity_1") as Button).disabled and (_menu_node("ShopBack") as Button).has_focus(), "The BUY button stays grey; BACK has the focus")
+	_expect((_menu_node("BuyButton_capacity") as Button).disabled and (_menu_node("ShopBack") as Button).has_focus(), "The UPGRADE button stays grey; BACK has the focus")
 	_press("ShopBack")
 	_expect(_menu_node("LevelGrid") != null and economy.purchases.is_empty(), "BACK returns to the map")
 	sections_done += 1
@@ -366,6 +370,13 @@ func _dimmed_alpha(spot: ShopSpotlight) -> float:
 func _menu_node(node_name: String) -> Node:
 	var menu := main.get("_menu") as Control
 	return null if menu == null else menu.find_child(node_name, true, false)
+
+
+## A label inside one shop card ("Tier", "Current", "Next", "Status").
+func _text_of_card(id: String, label_name: String) -> String:
+	var card := _menu_node("ShopCard_" + id)
+	var label := card.find_child(label_name, true, false) as Label if card != null else null
+	return label.text if label != null else ""
 
 
 func _text(node_name: String) -> String:

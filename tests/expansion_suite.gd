@@ -232,13 +232,13 @@ func _check_layout_rules() -> void:
 func _check_night() -> void:
 	manager.load_level(5) # Level 6
 	_expect(is_equal_approx(manager.darkness, 0.6) and is_equal_approx(lighthouse.beam_length, 660.0 * (1.0 - 0.6 * 0.6)), "Level 6: night shortens the beam to %.0f px" % lighthouse.beam_length)
-	economy.owned["light_1"] = true
+	economy.levels["light"] = 1
 	manager.apply_upgrades()
-	_expect(is_equal_approx(lighthouse.beam_length, 660.0 * 0.64 + 110.0), "Level 6: the Brighter Lighthouse adds its full 110 px at night (%.0f px)" % lighthouse.beam_length)
+	_expect(is_equal_approx(lighthouse.beam_length, 660.0 * 0.64 + 110.0), "Level 6: Lighthouse Power 1/2 adds its full 110 px at night (%.0f px)" % lighthouse.beam_length)
 	var corner := Vector2(114, 478)
 	_expect(corner.distance_to(lighthouse.global_position) <= lighthouse.beam_length and corner.distance_to(lighthouse.global_position) > 660.0 * 0.64,
 		"Level 6: with it the beam reaches the far corners again; without it, it does not")
-	economy.owned.clear()
+	economy.levels.clear()
 	await _start_level(8)
 	_expect(is_equal_approx(manager.darkness, 0.15), "Level 8 starts at darkness 0.15")
 	manager._process(50.0)
@@ -336,7 +336,7 @@ func _check_dinghy() -> void:
 	var dinghy := manager.dinghy
 	_expect(not dinghy.visible and dinghy.refusal(manager.survivors[0]) == "owned", "Without the item there is no dinghy")
 	await _boot()
-	economy.owned["dinghy"] = true
+	economy.levels["dinghy"] = 1
 	await _start_level(7)
 	dinghy = manager.dinghy
 	_expect(dinghy.visible and dinghy.is_docked() and dinghy.global_position.distance_to(harbor.global_position) < harbor.safe_radius, "Owned: the dinghy waits in the harbor")
@@ -402,8 +402,10 @@ func _check_dinghy() -> void:
 
 
 func _check_shop_progression() -> void:
-	# Each first win from Level 2 to Level 9 makes exactly one new item buyable; Level 10 none.
+	# Each first win from Level 2 to Level 6 opens exactly one new upgrade; Levels 7-9 open none (their
+	# tiers are already in the shop) and must not announce anything.
 	var all_one := true
+	var quiet_later := true
 	for number in range(2, 10):
 		await _boot()
 		_open_through(number)
@@ -419,10 +421,15 @@ func _check_shop_progression() -> void:
 			main.call("_advance_late_arrival", DT)
 		_deliver_everyone()
 		var expected := ShopCatalog.unlocking_at(number + 1)
+		if number >= 7:
+			quiet_later = quiet_later and expected.is_empty() and manager.unlocked_items.is_empty() and _menu_node("UnlockPanel") == null \
+				and not _menu_contains("NEW IN THE SHOP") and manager.level_first_clear
+			continue
 		all_one = all_one and expected.size() == 1 and manager.unlocked_items == expected and _menu_node("UnlockPanel") != null
 		var title := (_menu_node("UnlockTitle") as Label).text if _menu_node("UnlockTitle") != null else ""
 		all_one = all_one and title == ("SHOP UNLOCKED!" if number == 2 else "NEW IN THE SHOP") and _menu_contains(ShopCatalog.title_of(expected[0]))
-	_expect(all_one, "Every first win of Levels 2-9 announces exactly one newly unlocked item (Level 2: SHOP UNLOCKED!)")
+	_expect(all_one, "Every first win of Levels 2-6 announces exactly one newly opened upgrade (Level 2: SHOP UNLOCKED!)")
+	_expect(quiet_later, "The first wins of Levels 7-9 announce nothing: no standalone cards appear after Level 7")
 	await _boot()
 	await _start_level(1)
 	_deliver_everyone()
@@ -441,13 +448,13 @@ func _check_shop_progression() -> void:
 	_expect(int(main.get("_shop_tour")) == 1, "A first visit from the map starts the guided tour")
 	_press("ShopTourNext")
 	_press("ShopTourGotIt")
-	_press("BuyButton_capacity_1")
-	_expect(economy.owned.has("capacity_1") and economy.points == 200 and boat.capacity == 2, "Buying from the map works (300 points, two seats)")
+	_press("BuyButton_capacity")
+	_expect(economy.level_of("capacity") == 1 and economy.points == 200 and boat.capacity == 2, "Buying from the map works (300 points, two seats)")
 	_press("ShopBack")
 	_expect(_menu_node("LevelGrid") != null, "BACK returns to the map")
 	manager.load_level(2)
 	main.call("_begin_level_intro")
-	_expect(not manager.can_shop() and not manager.buy("speed_1"), "No shopping during the countdown")
+	_expect(not manager.can_shop() and not manager.buy("engine"), "No shopping during the countdown")
 	var guard2 := 0
 	while main.get("_intro_active") == true and guard2 < 400:
 		main.call("_advance_intro", DT)
@@ -464,13 +471,15 @@ func _check_upgrade_effects() -> void:
 	_open_through(10)
 	economy.points = 5000
 	main.call("_show_level_map")
-	var order := ["capacity_1", "speed_1", "boost", "light_1", "dinghy", "speed_2", "capacity_2", "light_2"]
-	_expect(economy.status("speed_2", 10) == "requires" and economy.status("capacity_2", 10) == "requires" and economy.status("light_2", 10) == "requires",
-		"Turbo, Third Seat and Lens each need their first phase")
-	for id in order:
-		_expect(manager.buy(id), "%s can be bought once its level is open (%d points)" % [ShopCatalog.title_of(id), ShopCatalog.item(id)["price"]])
-		_expect(not manager.buy(id) and economy.status(id, 10) == "owned", "%s cannot be bought twice" % ShopCatalog.title_of(id))
-	_expect(economy.points == 5000 - 3000, "The eight items cost 3000 Light Points in total")
+	for id in ShopCatalog.ids():
+		for tier in range(1, ShopCatalog.max_level(id) + 1):
+			var price := economy.next_price(id)
+			_expect(price == ShopCatalog.tier_price(id, tier) and manager.buy(id) and economy.level_of(id) == tier,
+				"%s tier %d can be bought (%d points)" % [ShopCatalog.title_of(id), tier, price])
+		var points_before := economy.points
+		_expect(not manager.buy(id) and economy.points == points_before and economy.status(id, 10) in ["max", "owned", "ready"],
+			"%s cannot be bought past its last tier, and the refusal costs nothing" % ShopCatalog.title_of(id))
+	_expect(economy.points == 5000 - 2950 and ShopCatalog.total_cost() == 2950, "Every tier together costs 2950 Light Points")
 	_expect(boat.capacity == 3 and is_equal_approx(boat.speed_multiplier, 1.36) and lighthouse.light_level == 2 and manager.dinghy.enabled and economy.has_boost,
 		"Effects: 3 seats, +36% speed, beam level 2, the dinghy and the boost")
 	manager.load_level(9) # Level 10, pitch dark at the end of its ramp
@@ -539,7 +548,7 @@ func _check_presentation() -> void:
 	_expect(_menu_node("NextTitle") == null, "Levels 1-4 keep their results screens without a teaser")
 	# The dinghy's moment when it is first in play.
 	await _boot()
-	economy.owned["dinghy"] = true
+	economy.levels["dinghy"] = 1
 	economy.unshown.append("dinghy")
 	_open_through(7)
 	manager.load_level(6)

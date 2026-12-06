@@ -254,22 +254,109 @@ Mutation checks for this change. Each is a one-line break in a throwaway copy, r
 | Main no longer hands the boost hint its keep-out rects | fails (3) |
 | Boost hint takes the spot that covers most when all are taken | fails (3) |
 
+## Tiered shop redesign
+
+Branch `feature/tiered-shop-upgrades`, based on `origin/main` at `46bf801` (includes the Oxygen Boost fixes and the UI overlap audit). The eight shop items became five cards: **Boat Capacity** (2 tiers: 300 / 450), **Boat Engine** (2 tiers: 300 / 400), **Lighthouse Power** (2 tiers: 200 / 300), the **Oxygen Boost** (single use, 400) and the **Rescue Dinghy** (permanent, 600). They open for Levels 3, 4, 6, 5 and 7, as their first items did. After that a tier needs only the tier before it and the points. The old Level 8–10 gates on Turbo, Third Seat and Lens are gone, and so are their standalone cards. The only price change is the third seat, 500 → 450, as the redesign specified. Rewards, stars, the replay rule, oxygen, survivors, lives and every level are unchanged.
+
+**Effects.** Read from the code before the change: speed was already `1 + 0.18 × level` (Faster + Turbo = +36%, added, not compounded) and the beam `night beam + 110 px × level`, both set from the level each time. So nothing stacked when a level started, and the combined maximum is unchanged. The tests now also prove it over level starts, retries and repeated `apply_upgrades()` calls. A compounding engine (+39%) is one of the mutations below and is caught.
+
+**Economy, from the code.** `points_for_stars` = [0, 50, 100, 200], `reward_scale` 1.0 in Levels 1–5 and 1.5 in Levels 6–10, new stars only. A perfect campaign pays 1000 + 1500 = **2500** (a full-campaign test confirms it); everything costs **2950**. Simulated on the real `RescueEconomy` (`commit_level` and `purchase`, strict priority: the next wanted tier is bought as soon as it is open and affordable):
+
+| Campaign | Earned | Capacity first | Engine first | Lighthouse first | Mixed (boost and dinghy) |
+| --- | ---: | --- | --- | --- | --- |
+| Three stars everywhere | 2500 | seat 2 L3, seat 3 L5, engine L7 / L8, light L9 / L10; 550 left | seat 2 L3, engine L4 / L6, seat 3 L8, light L9 / L10 | seat 2 L3, engine 1 L4, light L6 / L7, seat 3 L8, engine 2 L10 | seat 2 L3, engine 1 L4, boost L6, dinghy L8, seat 3 L10 |
+| Two stars everywhere | 1250 | seat 2 L4, seat 3 L8, engine 1 L10 | engine L4 / L8, seat 2 L10 | seat 2 L4, light L6 / L8, engine 1 L10 | seat 2 L4, engine 1 L7, boost L10 |
+| One star everywhere | 625 | seat 2 L7 | engine 1 L7 | light L6 / L10 | seat 2 L7 |
+
+("L5" = bought before Level 5.) Saving for both tiers of each upgrade at once (perfect play) gets both seats for Level 5, the engine for 8 and the lighthouse for 10. The earliest each tier can be in play (perfect, that upgrade first): capacity 3 / **5**, engine 4 / **5**, boost 5, lighthouse 6 / **6**, dinghy 7. The old gates held these at 9, 8 and 10. The balance never goes below 0 in any of the 12 campaigns. A perfect player always leaves at least 450 points' worth unbought, as before (2500 of 3000). Replays pay only new stars, so nothing can be farmed.
+
+**Should a price change?** The earlier third seat (Level 5 instead of 9) is the redesign's intent ("no Level 9 gate"). The balance bot plays it at its earliest level: Level 5 with three seats takes 43 s instead of 89–100 s, still with three stars and at least 8 s of air at every pickup, and every level stays winnable with three stars without any upgrade. A price can only push the third seat later if the two capacity tiers cost more than 800 together (the most a player has before Level 5), i.e. 550 or more for tier 2. That is a design decision, not a fix, so no price was changed. The table above is the evidence for that decision.
+
+**Exploits and safety.**
+- Every purchase goes through `RescueEconomy.purchase()`, which refuses anything `status()` does not allow and charges only then.
+- A press on the card just bought within 0.35 s is ignored as the rest of a double click. Without that, one double click would buy two tiers.
+- Reopening the shop, BACK, the map, retries and restarts never refund or charge again.
+- RESTART CAMPAIGN clears every tier, the used boost and the purchase list.
+- Old item ids are not for sale. `RescueEconomy.restore()` turns them into tiers (there is no save file, so it is only a compatibility path).
+
+**Real-window review** (1152 × 648; HiDPI captures at 2371 × 1334), a natural campaign from a fresh start by a throwaway script. Points were added by hand only where a state needed more than the campaign had earned. Inspected:
+- **Fresh start and Levels 1–2.** The fresh map with the closed shop and the Level 1 results (SHOP opens after Level 2).
+- **The tour.** Level 2's SHOP UNLOCKED! ("Boat Capacity available — 300 LP"). Step 1 on the balance. Step 2 on Boat Capacity with the new note on levels, rising prices and MAX LEVEL. Step 3, then the first purchase: "BOAT CAPACITY LEVEL 1!" over the card's header, with "UPGRADE · 450 POINTS" and "Need 350 more points" readable below it.
+- **Capacity and engine.**
+  - Capacity at MAX LEVEL, with the stamp breaking as "BOAT CAPACITY / MAX LEVEL!".
+  - Engine at 1/2, then 2/2 next to the capacity stamp.
+  - The Level 3 seat moment, then the Level 4 third-seat moment and both engine moments.
+  - The HUD with two of three seats taken.
+- **Boost and lighthouse.**
+  - Boost before purchase, then READY TO USE with its stamp, then the question before Level 5 and the boost button in play.
+  - After using it, the shop shows USED.
+  - Lighthouse Power 1/2 and 2/2 (a two-line stamp), the lighthouse moment, and Level 6 at night with the level 2 beam.
+- **Dinghy.** The dinghy too expensive (350 of 600 after a natural Level 6), affordable, bought (stamp) and OWNED, with all five cards in their final states.
+- **Later levels.** The Level 7, 8 and 9 results with no NEW IN THE SHOP panel, the shop after Level 7 and from the map after Level 8, and pause, GAME LOST and a retry in Level 8 with every upgrade kept.
+- **End and restart.** The campaign summary ("Upgrades bought: Boat Capacity 2/2, Boat Engine 2/2, Lighthouse Power 2/2, Oxygen Boost (used), Rescue Dinghy."), RESTART CAMPAIGN (map with the closed shop), and the shop after the restart, with the tour again and every card back at 0.
+- **Window sizes.** The shop with mixed states and a purchase stamp at 800 × 600, 1024 × 768, 1280 × 720, 1920 × 1080 and 2560 × 1080. The window really resized (the captures are 800 × 450, 1024 × 576, 1280 × 720 and 1920 × 1080 pictures with bars). The layout scales as a whole and stays intact; at 800 × 600 the 12 px card text is small but readable.
+
+Each capture also measured every card. Nothing inside a card overlapped, spilled out or was cut off, at any size. The script's other findings were its own artefacts, as in the UI audit: speech bubbles and a Level 6–10 title card still fading under a results screen because the script finishes a level instantly, and the tour tooltip "outside" the shop panel (it belongs to the spotlight layer).
+
+**One finding, fixed.** The first captures showed the purchase stamp centred on the card. For five seconds it hid the Current / Next lines, which are what a tier purchase changes. It now sits over the card's name and tier (which it repeats). A second tier bought on the same card replaces its stamp rather than stacking a second one, and a stamp too long for one line breaks after the name, never inside "MAX LEVEL".
+
+**Tests.**
+- `progression_suite.gd` grew from 313 to 416 checks, in seven new sections. All of them use the real shop buttons and economy:
+  - **the catalog**: five upgrades, prices, tiers, unlock levels, no hidden requirements, no old card names, and engine wording matching the real bonus;
+  - **Boat Capacity** read card by card from LEVEL 0/2 to MAX LEVEL: bars, instant balance, the double click, too few points, refusals past the maximum costing nothing, the purchase list, reopening the shop, three seats in Level 3 and in the HUD;
+  - **Boat Engine and Lighthouse Power** tier by tier: +18% / +36% never restacked over Levels 4–7, and the beam at full and half darkness;
+  - **the boost and the dinghy cards**: BUY → READY TO USE → USED, no second boost even with 5000 points; BUY → OWNED, no second dinghy;
+  - **the layout**: two rows in the specified order, mixed states, inside 1152 × 648, nothing overlapping or clipped in any card, equal heights, the bottom row centred, the stamp clear of the effect lines (one- and two-line stamps);
+  - **boarding with 1, 2 and 3 seats**: the HUD, the next survivor refused while full, one drop-off for all, a won level, and Level 1 replayed with three seats;
+  - **the economy over whole campaigns** and **old ids / reset**.
+- Existing checks were rewritten for the tiers, never removed or loosened: "Extra Seat" → Boat Capacity, OWNED → MAX LEVEL / READY TO USE / USED, the boost's "owned" after use → "used", and the upgrade moments for two tiers bought at once.
+- `shop_tour_suite.gd` (65 → 66) targets Boat Capacity: it checks the tour's new note with and without enough points, the new stamp, and that the card moves on to LEVEL 1/2 and 450 points at once.
+- `expansion_suite.gd` (118 → 115) buys every tier, checks that refusals past the last tier are free and that everything costs 2950, and checks that the first wins of Levels 7–9 announce nothing. Its old "Turbo, Third Seat and Lens need their first phase" check and the per-item "bought twice" checks became the tier checks: the rule they tested no longer exists. That is where the three fewer checks come from.
+- `balance_suite.gd` (728 → 770) plays six new upgrade states at their earliest reachable level (below). Runtime, tutorial and intro only had old ids renamed.
+
+Mutation checks for this change: 22 one-line breaks in a throwaway copy, all caught.
+
+| Break | Suite | Result |
+| --- | --- | --- |
+| Tier 2 gated by a later level again (the old Level 8–10 gates) | progression | fails (27) |
+| No MAX LEVEL: a maxed upgrade looks buyable | progression | fails (6) |
+| A refused purchase still charges the next price | progression | fails (1) |
+| Engine bonus restacks on every apply | progression | fails (3) |
+| Engine tiers compound instead of adding (+39%) | progression | fails (2) |
+| No double-click guard: one double click buys two tiers | progression | fails (6) |
+| A used boost still says READY TO USE | progression | fails (3) |
+| An owned dinghy is offered again | progression | fails (1) |
+| Lighthouse Power first appears for Level 10 (a new card after Level 9) | expansion | fails (2) |
+| Stamp back in the card's centre, over the new effect lines | progression | fails (2) |
+| A second tier's stamp piles onto the first | progression | fails (2) |
+| Tour no longer explains levels, rising prices and MAX LEVEL | shop tour | fails (2) |
+| Tour spotlights the wrong card | shop tour | fails (5) |
+| Two tiers bought at once make one upgrade moment | progression | fails (1) |
+| Restart Campaign keeps the tiers | progression | fails (3) |
+| Capacity tier 2 adds no seat | progression | fails (9) |
+| Lighthouse tier 2 adds nothing | progression | fails (2) |
+| The card keeps showing the first tier's price | progression | fails (5) |
+| Old item ids are not carried over | progression | fails (4) |
+| Silent price change: capacity tier 2 at 500 | progression | fails (15) |
+| Bottom row no longer centred | progression | fails (1) |
+| Long stamps wrap inside "MAX LEVEL" again | progression | fails (3) |
+
 ## Results (final run)
 
-| Run | Before the campaign work | After the campaign and shop tour | Now | Time |
-| --- | ---: | ---: | ---: | ---: |
-| `--editor --import`, `--quit-after 60` startup | exit 0 | exit 0 | exit 0, no script or resource errors or warnings | — |
-| `runtime_suite.gd` | 76/76 | 76/76 | 76/76 | 1 s |
-| `tutorial_suite.gd` | 79/79 | 79/79 | 79/79 | 1 s |
-| `intro_suite.gd` | 127/127 | 127/127 | 127/127 | 1 s |
-| `hud_suite.gd` | 86/86 | 111/111 | 311/311 | 4 s |
-| `progression_suite.gd` | 150/150 | 253/253 | 313/313 | 15 s |
-| `expansion_suite.gd` | — | 115/115 | 118/118 | 47 s |
-| `shop_tour_suite.gd` | — | 63/63 | 65/65 | 1 s |
-| `balance_suite.gd` | 298/298 | 728/728 | 728/728 | 77 s |
-| **Total** | 816 | 1552 | **1817** | |
+| Run | Before the campaign work | After the campaign and shop tour | Before the tiered shop | Now | Time |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `--editor --import`, `--quit-after 60` startup | exit 0 | exit 0 | exit 0 | exit 0, no script or resource errors or warnings | — |
+| `runtime_suite.gd` | 76/76 | 76/76 | 76/76 | 76/76 | 1 s |
+| `tutorial_suite.gd` | 79/79 | 79/79 | 79/79 | 79/79 | <1 s |
+| `intro_suite.gd` | 127/127 | 127/127 | 127/127 | 127/127 | 1 s |
+| `hud_suite.gd` | 86/86 | 111/111 | 311/311 | 311/311 | 4 s |
+| `progression_suite.gd` | 150/150 | 253/253 | 313/313 | 416/416 | 16 s |
+| `expansion_suite.gd` | — | 115/115 | 118/118 | 115/115 | 45 s |
+| `shop_tour_suite.gd` | — | 63/63 | 65/65 | 66/66 | 1 s |
+| `balance_suite.gd` | 298/298 | 728/728 | 728/728 | 770/770 | 80 s |
+| **Total** | 816 | 1552 | 1817 | **1960** | |
 
-The "before" column was measured on `origin/main` at the start of this work. (The previous TESTING.md listed older counts from an earlier branch; they no longer matched the code.) Runtime and intro needed no changes, so their behaviour for Levels 1–5 is untouched. The suites run headless. The older suites press buttons by emitting `pressed`; the shop tour suite also pushes real mouse clicks and key actions through the viewport (see below). The middle column was run after the shop tour work (the counts are the same as before it except progression (+1), expansion (+1) and the new shop tour suite). "Now" is the final run after the announcement-timing and LEVEL COMPLETE change and the 5-second movement hints and the Oxygen Boost checks described above (1677/1677 after the first, 1710/1710 after the second, in which only hud changed, and 1747/1747 after the Oxygen Boost tests and 1767/1767 after the nobody-in-the-water fix, in both of which only progression changed, and 1817/1817 after the UI overlap audit, in which only hud changed); its middle column was re-measured on an untouched copy of the branch at the start of the first change (1552/1552).
+The "before" column was measured on `origin/main` at the start of this work. (The previous TESTING.md listed older counts from an earlier branch; they no longer matched the code.) Runtime and intro needed no changes, so their behaviour for Levels 1–5 is untouched. The suites run headless. The older suites press buttons by emitting `pressed`; the shop tour suite also pushes real mouse clicks and key actions through the viewport (see below). The middle column was run after the shop tour work (the counts are the same as before it except progression (+1), expansion (+1) and the new shop tour suite). "Now" is the final run after the announcement-timing and LEVEL COMPLETE change and the 5-second movement hints and the Oxygen Boost checks described above (1677/1677 after the first, 1710/1710 after the second, in which only hud changed, and 1747/1747 after the Oxygen Boost tests and 1767/1767 after the nobody-in-the-water fix, in both of which only progression changed, and 1817/1817 after the UI overlap audit, in which only hud changed; "Before the tiered shop" is that run, and "Now" the final run after the tiered shop redesign); its middle column was re-measured on an untouched copy of the branch at the start of the first change (1552/1552).
 
 ### What changed in the existing suites (nothing was deleted or weakened)
 
@@ -280,24 +367,25 @@ The "before" column was measured on `origin/main` at the start of this work. (Th
 | progression | Ten levels, survivor counts and lives; reward scale, night/flares/title card only in 6–10, finale only in 10; new unlock levels; random-layout rules for all ten levels with each level's own spacing and the last signal's dormant state; the shop is closed after Level 1, opens with an announcement after Level 2, and a replay of Level 2 announces nothing; Faster Engine buyable after Level 3, Oxygen Boost locked until Level 5; ten cards in two rows of five, Level 10 locked, the map's shop closed at the start, "Stars: x / 30"; a full perfect campaign through Level 10 plays the finale, then "ALL TEN LEVELS COMPLETE", 30/30 stars and 2500 points. |
 | progression, expansion (shop tour) | The first shop visit now opens with the guided tour. Progression checks the new SHOP UNLOCKED! line ("Extra Seat available — 300 LP" instead of "Extra Seat (300)"), that the first visit starts the tour (+1), and presses SKIP before BACK. Expansion checks that a first visit from the map starts the tour (+1) and goes through NEXT and GOT IT before buying there. Every earlier check is still there. |
 | balance | Ten levels, upgrade states reachable under the new unlock schedule (Extra Seat from 3, engine from 4, Turbo, Third Seat, dinghy), the last signal, dinghy-assisted runs, and the priority check (below). The planner keeps its exhaustive search for up to six survivors (Levels 1–6, identical results); with seven or eight it uses a local search from "least air first" and "nearest first". |
+| all (tiered shop) | Old item ids → upgrade ids and tiers (`capacity_1`/`capacity_2` → `capacity`, `speed_1`/`speed_2` → `engine`, `light_1`/`light_2` → `light`); OWNED → MAX LEVEL, READY TO USE or USED; "Extra Seat" texts → Boat Capacity; the boost's "owned" after use → "used". Expansion's "Turbo, Third Seat and Lens need their first phase" and per-item "bought twice" checks became per-tier checks (118 → 115: the rule they tested no longer exists); every other check kept its meaning. See "Tiered shop redesign" above for the new checks. |
 
-### Expansion suite (`tests/expansion_suite.gd`, 118 checks)
+### Expansion suite (`tests/expansion_suite.gd`, 115 checks)
 
 | Area | What it checks |
 | --- | --- |
 | Levels 1–5 preserved | For each of Levels 1–5 and two layout seeds, the random positions and air budgets are **identical** to those produced by the original five-level code (golden values recorded from `origin/main` in a separate worktree). Levels 1–5 keep the full 660 px beam, no darkness and default layout rules. |
 | Layouts 6–10 | 30 of 30 seeds place every survivor of Levels 6–10 without falling back to the level file; every spot keeps clearance, edge, harbor, lighthouse and per-level spacing rules; the "least air first, one per trip" beginner plan keeps 40% of everyone's air; Level 9's survivors come in groups. |
-| Night | Level 6 beam 422 px, 532 px with the Brighter Lighthouse (reaches the far corner, which the plain night beam does not); Level 8's darkness ramps 0.15 → 0.525 at 50 s → 0.9 and stays; the water is drawn as dark as the level; a retry restores the evening light. |
+| Night | Level 6 beam 422 px, 532 px with Lighthouse Power 1/2 (reaches the far corner, which the plain night beam does not); Level 8's darkness ramps 0.15 → 0.525 at 50 s → 0.9 and stays; the water is drawn as dark as the level; a retry restores the evening light. |
 | Flares | Level 7 flares every 4 s for unlit survivors and none once lit; Level 6 only beyond the beam (every 10 s); none in Levels 1–5. |
 | Last signal | Dormant at the start, not pickable, uses no air, not on the bar (7 shown, 5 needed); goes up only when nobody else is in the water — also after two losses; banner; air fitted to the trip from the boat; bar grows to 8/6; losing it as the third life fails; a retry makes it dormant again; rescuing all eight wins the campaign. |
 | Rescue Dinghy | Hidden and refused when not owned; docked in the harbor when owned; refuses unlit survivors and survivors beyond 480 px; a click on a lit survivor in reach sends it; one trip at a time; measured speed ≈ 70 px/s; frozen by pause; picks up (counted as aboard), delivers (one delivery); returns empty if the boat got there first; a pickup in the red costs the third star; a retry docks it again. |
-| Shop progression | Every first win of Levels 2–9 announces exactly one new item (Level 2: "SHOP UNLOCKED!", later "NEW IN THE SHOP"); winning Level 1 does not open the shop; the map's SHOP opens the shop, buying works there and BACK returns to the map; no shopping during the countdown, the level or on GAME LOST; the map shop opens again afterwards. |
-| Upgrades | Turbo, Third Seat and Lens need their first phase; each of the eight items can be bought once and never twice; together they cost 3000; effects: 3 seats, +36% speed, light level 2, dinghy, boost; Level 10 at full dark keeps a 484 px beam with the Lens (264 without); upgrades carry into every level and retry. |
+| Shop progression | Every first win of Levels 2–6 announces exactly one newly opened upgrade (Level 2: "SHOP UNLOCKED!", later "NEW IN THE SHOP"); the first wins of Levels 7–9 announce nothing; winning Level 1 does not open the shop; the map's SHOP opens the shop, buying works there and BACK returns to the map; no shopping during the countdown, a level or on GAME LOST. |
+| Upgrades | Every tier of every card can be bought once its card is open, at its own price; past the last tier every purchase is refused and costs nothing; everything costs 2950; effects: 3 seats, +36% speed, light level 2, dinghy, boost; Level 10 at full dark keeps a 484 px beam (264 px without light upgrades); upgrades carry over into every level and retry. |
 | Rewards | Level 6 at 1 star pays 75 and unlocks the dinghy; improving to 3 stars pays only +225; a replay announces nothing; the same stars again pay nothing (no farming). |
 | Presentation | Level 1 keeps its plain countdown; Level 6's title card shows during the countdown, stays briefly after GO and fades; Level 5's results tease Level 6 and continue to it (Level 5 is no longer the end); Levels 1–4 have no teaser; the dinghy gets its own upgrade moment. |
 | Map and finale | The ten-card map and the summary fit inside 1152 × 648 (map panel 912 × 534 at (120, 57)); Level 10 is tagged FINALE; the finale starts after the last delivery with no leftover banner, sweeps the beam, lifts the night, brings the dawn and opens the summary after five seconds; the summary has ten star badges and "Perfect levels: 10 of 10 · A flawless campaign!"; Restart Campaign clears the dawn and the progress. |
 
-### Balance (`tests/balance_suite.gd`, 728 checks)
+### Balance (`tests/balance_suite.gd`, 770 checks)
 
 A bot steers the real boat with the movement keys (eight-way, held like a keyboard) along rock-free routes, aims the beam, presses E and unloads. Every run must deliver everyone, keep at least 8 s of air at every pickup and earn three stars. Five seeded layouts with no upgrades per level, plus one layout per reachable upgrade state:
 
@@ -306,38 +394,42 @@ A bot steers the real boat with the movement keys (eight-way, held like a keyboa
 | 1 | no upgrades | 5 | 40–53 | 101.6–104.7 |
 | 2 | no upgrades | 5 | 54–60 | 18.0–21.6 |
 | 3 | no upgrades | 5 | 69–84 | 15.5–21.4 |
-| 3 | Extra Seat | 1 | 45 | 20.9 |
+| 3 | Capacity 1/2 | 1 | 45 | 20.9 |
 | 4 | no upgrades | 5 | 73–82 | 20.3–23.0 |
-| 4 | Extra Seat / Faster Engine / both | 3 | 54–67 | 23.0–23.8 |
+| 4 | Capacity 1/2 / Engine 1/2 / both | 3 | 54–67 | 23.0–23.8 |
 | 5 | no upgrades | 5 | 89–100 | 15.5–28.6 |
-| 5 | Faster Engine / Extra Seat / both | 3 | 54–86 | 27.9–28.8 |
+| 5 | Engine 1/2 / Capacity 1/2 / both | 3 | 54–86 | 27.9–28.8 |
+| 5 | **new:** Capacity 2/2 / Engine 2/2 | 2 | 43–78 | 28.7–29.2 |
 | 6 | no upgrades | 5 | 93–103 | 20.0–28.0 |
-| 6 | Extra Seat / Extra Seat and Faster Engine | 2 | 57–59 | 27.6–28.0 |
+| 6 | Capacity 1/2 / Capacity 1/2 and Engine 1/2 | 2 | 52–63 | 27.6–28.4 |
+| 6 | **new:** Capacity 2/2 / Capacity 1/2 and Engine 2/2 | 2 | 55–56 | 27.5–28.3 |
 | 7 | no upgrades | 5 | 110–118 | 16.6–22.7 |
-| 7 | Dinghy only / Seat, Engine and Dinghy | 2 | 78–110 | 22.6–23.1 |
+| 7 | Dinghy only / Capacity 1/2, Engine 1/2 and Dinghy | 2 | 80–114 | 22.5 |
+| 7 | **new:** Capacity 2/2 and Engine 1/2 | 1 | 60 | 23.0 |
 | 8 | no upgrades | 5 | 111–116 | 18.4–20.7 |
-| 8 | Turbo only / Seat and Turbo | 2 | 96–104 | 20.1–20.7 |
+| 8 | Engine 2/2 / Capacity 1/2 and Engine 2/2 | 2 | 74–112 | 20.3–20.4 |
+| 8 | **new:** Capacity 2/2 and Engine 2/2 | 1 | 79 | 20.7 |
 | 9 | no upgrades | 5 | 138–158 | 22.5–25.9 |
-| 9 | Third Seat / Third Seat and Turbo / Seat and Engine with Dinghy | 3 | 90–104 | 21.9–23.9 |
+| 9 | Capacity 2/2 / Capacity 2/2 and Engine 2/2 / Capacity 1/2 and Engine 1/2 with Dinghy | 3 | 84–97 | 22.5–24.0 |
 | 10 | no upgrades | 5 | 126–142 | 19.8–22.8 |
-| 10 | every boat upgrade / Seat and Engine | 2 | 92–108 | 19.5–23.5 |
+| 10 | every boat upgrade / Capacity 1/2 and Engine 1/2 | 2 | 90–100 | 24.0 |
 
 Numbers vary by about ±2 s between runs (frame timing of the steering bot). The bot plans for the largest share of air left, not for speed, so upgraded runs are shorter but do not show larger reserves. Every level is therefore solvable with three stars and no purchase.
 
 **Priority decisions.** For every no-upgrade run of Levels 6–10 the suite also replays the Levels 1–5 habit, "nearest first, one per trip". It must cost a star (someone picked up in the red, or drowned) in at least 2 of the 5 layouts. Result: Level 6 2/5 (the gentle introduction to the new air order), Level 7 5/5, Level 8 5/5, Level 9 5/5, Level 10 4/5. In many layouts nearest-first would let someone drown outright (the worst pickup arrives after their air ran out), while the best order leaves about 65% in the planner's model.
 
-### Shop tour suite (`tests/shop_tour_suite.gd`, 65 checks)
+### Shop tour suite (`tests/shop_tour_suite.gd`, 66 checks)
 
 Clicks are real `InputEventMouseButton` press/release pairs pushed through the viewport at each button's centre, so the overlay has to block them the way it blocks a player; Enter and Esc are pushed as `ui_accept` / `ui_cancel` actions. The suite counts its own sections, so a script error that aborts one shows up as a failure instead of silently skipping the rest of its checks.
 
 | Area | What it checks |
 | --- | --- |
-| SHOP UNLOCKED! | After the first win of Level 2: the title, "Upgrade your boat with Light Points!", "Extra Seat available — 300 LP"; exactly three labels, the longest 36 characters; the old sentences are gone; SHOP, LEVELS and CONTINUE TO LEVEL 3 are there and SHOP is focused; the panel starts invisible, is part-way in at 0.2 s and fully in by 0.87 s; the results screen fits on 1152 × 648; inside the panel nothing overlaps or spills out; the panel does not overlap the buttons. |
+| SHOP UNLOCKED! | After the first win of Level 2: the title, "Upgrade your boat with Light Points!", "Boat Capacity available — 300 LP"; exactly three labels, at most 40 characters each; the old sentences are gone; SHOP, LEVELS and CONTINUE TO LEVEL 3 are there, SHOP focused; the panel fades in within a second; on screen with nothing overlapping. |
 | Step 1 | The first visit (from the results screen) starts the tour and marks it seen; the overlay dims and blocks (`MOUSE_FILTER_STOP`); the spotlight is on the balance and hugs it (194 px wide); "These are your Light Points!" with NEXT, SKIP and "1 / 2"; the tooltip fades in, stays on screen and does not cover its target; real clicks on BUY and BACK, and their `pressed` signals, do nothing; shop buttons are out of the focus chain and NEXT has the focus. |
-| Step 2 | A real click on NEXT moves the spotlight to the Extra Seat, gliding (not jumping) and settling around the card; "Buy an extra seat to rescue two people at once!" with GOT IT and "2 / 2"; no note with 400 points; the tooltip is on screen and beside the card; BUY still cannot be clicked through. |
-| Step 3 and buying | A real click on GOT IT removes the overlay and the tooltip (faded out within 20 frames); the highlight stays on the Extra Seat; BUY has the focus and BACK is reachable; a real click on BUY buys it (300 LP, two seats) and ends the tour; "EXTRA SEAT UNLOCKED!" pops in on screen, is still fully readable after 2.5 s, stays on the bought card, lets clicks through and is gone after about five seconds; the usual purchase line is shown; BACK returns to the results; reopening shows no tour and focuses BACK. |
+| Step 2 | A real click on NEXT moves the spotlight to Boat Capacity, gliding (not jumping) and settling around the card; "Upgrade Boat Capacity to rescue two people at once!" with GOT IT and "2 / 2"; the note "Upgrades have levels. Each level costs more than the last, up to MAX LEVEL."; the tooltip on screen beside the card; the card's UPGRADE still cannot be clicked through the overlay. |
+| Step 3 and buying | A real click on GOT IT removes the overlay and the tooltip (faded out within 20 frames); the highlight stays on Boat Capacity; UPGRADE has the focus and BACK is reachable; a real click on UPGRADE buys level 1 (300 LP, two seats) and ends the tour; "BOAT CAPACITY LEVEL 1!" is stamped on the card (readable after 2.5 s, gone after about five, clicks pass through); the card moves on to LEVEL 1/2 and "UPGRADE · 450 POINTS" at once; reopening the shop shows no tour. |
 | Skip, keys, leaving | SKIP ends the tour at once without the highlight step, the shop then works and the tour does not come back; Enter presses NEXT (never a shop button); Esc skips and stays in the shop; Esc afterwards does nothing; BACK in step 3 leaves without buying, the tour does not return, and Level 3 can be played without the upgrade. |
-| Map, points, replay, restart | A first visit from the map starts the tour; with 100 points step 2 adds "It costs 300 LP. Win more stars to earn the rest.", BUY stays grey and BACK gets the focus; a replay of Level 2 announces nothing and shows no tour; RESTART CAMPAIGN clears `shop_tour_seen` and the next first visit shows the tour again. |
+| Map, points, replay, restart | A first visit from the map starts the tour; with 100 points step 2's note adds "The first level costs 300 LP. Win more stars to earn the rest.", UPGRADE stays grey and BACK gets the focus; a replay of Level 2 announces nothing and shows no tour; RESTART CAMPAIGN clears `shop_tour_seen` and the next first visit shows the tour again. |
 
 ### Mutation checks
 
@@ -384,9 +476,9 @@ Captured with `tests/tools/capture_screens.gd` and inspected: the level map at t
 ## Known limitations and open risks
 
 1. **No human has played Levels 6–10 yet.** The bot knows every position in advance. In the dark levels a person must first find survivors (beam, flares, the boat's 64 px lantern). The air budgets allow 2–3 s of extra search per trip on top of the 3.5 s hesitation, but whether that is enough — especially in Level 8 as the beam shrinks and Level 10 at full dark without light upgrades — needs playtesting.
-2. **Level 9 with one seat is long** (about 140–160 s for the bot). It is meant to make the Third Seat attractive, but it may feel slow.
+2. **Level 9 with one seat is long** (about 140–160 s for the bot). It is meant to make Boat Capacity attractive, but it may feel slow.
 3. **The last signal is a surprise** (not on the bar or the map card before it goes up). Some players may feel the level "moved the goalposts"; the banner and its fitted air are meant to keep it fair.
-4. **The economy allows 2500 of the 3000 points' worth of items**, so a player cannot own everything without improving old ratings. This is intentional but untested with players.
+4. **The economy allows 2500 of the 2950 points' worth of tiers**, so not everything can be owned. With the gates gone, a perfect capacity-first player has three seats for Level 5 (the old shop: Level 9) and the full engine for Level 5 (old: 8). The bot still needs every level's full rules for three stars, but whether Levels 5–8 feel too easy with an early third seat is untested with players; making tier 2 cost 550 or more would push the third seat to Level 6 (see "Should a price change?" above).
 5. **The planner for seven or eight survivors is a local search**, so the balance suite proves "a good order exists", not "the best order".
 6. **Unchanged from before:** no disk save (progress lives for the session), no audio, rocks do not block the beam, other window sizes were checked only for the UI overlap audit (the layout scales as a whole), and the Windows desktop export was not built in this run.
 7. The level-map cards were made slightly more compact (smaller number, star row and button) to fit ten; Levels 1–5's cards therefore look a little different from the five-level version.
@@ -396,7 +488,7 @@ Captured with `tests/tools/capture_screens.gd` and inspected: the level map at t
 1. Levels 6–10 with a fresh campaign and no upgrades: time to find survivors in the dark, whether flares are noticed and understood, and how many stars a first attempt earns.
 2. Whether the "least air first" rule of Levels 6–10 is understood without explanation (the Level 7 title card says it; nothing else does).
 3. The Rescue Dinghy: is "click a lit survivor inside the orange ring" discoverable from the upgrade moment and the hover hint? Is it worth 600 points?
-4. The shop announcement after Level 2, the first-visit shop tour and the NEW IN THE SHOP panels: noticed and understood without reading? Is the tour short enough, and is SKIP easy to find for players who do not want it?
+4. The shop announcement after Level 2, the first-visit shop tour and the NEW IN THE SHOP panels: noticed and understood without reading? Is the tour short enough, and is SKIP easy to find for players who do not want it? Do players understand the tier bars and that a card can be upgraded twice?
 7. Announcement times (5–7 s, by length) come from a reading-speed estimate: do players read the notices and banners comfortably, and does the five-second new-upgrade pause feel too long when several upgrades were bought at once?
 5. The Level 10 last signal and the dawn finale: does it land emotionally, and is the five-second finale the right length?
 6. A Windows desktop session on a real GPU, and a full Web playthrough in Chrome, Firefox and Safari.

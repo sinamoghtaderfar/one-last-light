@@ -359,12 +359,13 @@ func layout_options() -> Dictionary:
 	return options
 
 
-## The boat, the lighthouse and the dinghy take their values from what the economy owns.
+## The boat, the lighthouse and the dinghy take their values from the tiers the economy owns. Each
+## value is set from the tier level (never added to), so calling this again changes nothing.
 func apply_upgrades() -> void:
 	boat.apply_upgrades(economy.capacity, economy.speed_level)
 	lighthouse.apply_light_level(economy.light_level)
 	if dinghy != null:
-		dinghy.enabled = economy.owned.has("dinghy")
+		dinghy.enabled = economy.has_dinghy
 		dinghy.visible = dinghy.enabled
 
 
@@ -453,13 +454,19 @@ func shop_status(id: String) -> String:
 	return economy.status(id, next_level_number())
 
 
+## Buys the next tier of an upgrade. The single authority for every purchase: a second press, a
+## locked or maxed upgrade, too few points or a closed shop is refused and costs nothing.
 func buy(id: String) -> bool:
 	if not can_shop():
 		return false
 	if not economy.purchase(id, next_level_number()):
 		return false
 	apply_upgrades()
-	notification.emit("%s bought." % ShopCatalog.title_of(id), "success")
+	var level := economy.level_of(id)
+	if ShopCatalog.is_tiered(id):
+		notification.emit("%s upgraded to level %d/%d." % [ShopCatalog.title_of(id), level, ShopCatalog.max_level(id)], "success")
+	else:
+		notification.emit("%s bought." % ShopCatalog.title_of(id), "success")
 	state_changed.emit()
 	return true
 
