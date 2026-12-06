@@ -31,6 +31,11 @@ const READ_MAX_SECONDS := 7.0
 ## A newer but less urgent notice may replace a more urgent one after this long. Notices stay up
 ## longer than this, but which message wins is the same as when they lasted only this long.
 const NOTICE_GUARD_SECONDS := 2.5
+## Space between a speech bubble moved out of the way and the HARBOR sign under it.
+const BUBBLE_SIGN_GAP := 4.0
+## Where a speech bubble starts below the boat when the space above is under a HUD panel: low enough
+## that, risen and with its tail, it still ends just under the hull.
+const BUBBLE_BELOW_BOAT := 74.0
 const NUMBER_WORDS := ["ZERO", "ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE", "TEN"]
 const TUTORIAL_BODY_HEIGHT := 120.0
 const TUTORIAL_BUTTON_WIDTH := 170.0
@@ -1416,6 +1421,13 @@ func _build_tour_and_feedback() -> void:
 
 func _reset_feedback() -> void:
 	_tour.clear()
+	# A new attempt starts with an empty status line: the last attempt's news ("Survivor 02 lost...")
+	# must not sit under the countdown of the next one.
+	_notice.text = ""
+	_notice.self_modulate = MUTED
+	_notice_time = 0.0
+	_notice_guard = 0.0
+	_notice_priority = 0
 	_title_time = -1.0
 	if _title_card != null:
 		_title_card.visible = false
@@ -1499,6 +1511,8 @@ func _advance_tour(delta: float) -> void:
 	_tour.visible = live
 	if not live:
 		return
+	_tour.keep_out = _keep_out_rects()
+	_tour.hud_rects = _hud_rects()
 	if _tour.move_showing and boat.controls_enabled and Input.get_vector("move_left", "move_right", "move_up", "move_down") != Vector2.ZERO:
 		_tour.dismiss_move_hint() # The boat already steers; the hint goes once it has been up 5 s.
 	var prompt := ""
@@ -1509,6 +1523,27 @@ func _advance_tour(delta: float) -> void:
 			prompt = "Press E to pick up the survivor"
 	_tour.set_prompt(prompt)
 	_tour.advance(delta)
+
+
+## What a floating hint must leave clear: the HUD panels that are up over the chart (the gold banner,
+## the progress callout, the title card) and the air readout of every survivor in view. The tour then
+## puts its panel below the boat instead, and the boost hint moves to another spot by its button.
+## Survivors still hidden in the dark are left out, so a hint's position never gives them away.
+func _keep_out_rects() -> Array[Rect2]:
+	var rects := _hud_rects()
+	for survivor in manager.survivors:
+		if survivor.state == Survivor.State.ACTIVE and survivor.visible:
+			rects.append(survivor.readout_rect())
+	return rects
+
+
+## The HUD panels that are up over the chart: the gold banner, the progress callout, the title card.
+func _hud_rects() -> Array[Rect2]:
+	var rects: Array[Rect2] = []
+	for panel: Control in [_banner, _callout, _title_card]:
+		if panel != null and panel.visible:
+			rects.append(panel.get_global_rect())
+	return rects
 
 
 ## --- Progress callout (Level 1) ------------------------------------------------------------
@@ -1577,15 +1612,37 @@ func _on_boat_full_refused() -> void:
 
 func _float_text(text: String, color: Color) -> void:
 	var bubble := FloatingText.new(text, color)
-	var half := ThemeDB.fallback_font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x * 0.5 + 18.0
+	# Half its widest (it pops in a quarter larger), so all of it stays inside the chart.
+	var half := FloatingText.life_rect(text, Vector2.ZERO).size.x * 0.5
 	bubble.position = boat.global_position + Vector2(0, -52)
-	bubble.position.x = clampf(bubble.position.x, 30.0 + half, 1122.0 - half) # Keep it inside the chart.
+	bubble.position.x = clampf(bubble.position.x, 30.0 + half, 1122.0 - half)
+	# A bubble that would rise across the HARBOR sign (the "Bye!" at every drop-off) starts just above
+	# the sign instead, so the two never print on top of each other.
+	var sign := harbor.sign_rect()
+	var path := FloatingText.life_rect(text, bubble.position)
+	if path.intersects(sign):
+		bubble.position.y -= path.end.y - (sign.position.y - BUBBLE_SIGN_GAP)
+		path = FloatingText.life_rect(text, bubble.position)
+	# Near the top of the chart the gold banner or the progress callout (drawn over the world) would
+	# hide it: then it sits under the boat instead, pointing up at it, and rises to just below the hull.
+	if _hud_covers(path):
+		bubble.tail_up = true
+		bubble.position.y = boat.global_position.y + BUBBLE_BELOW_BOAT
 	$World.add_child(bubble)
+
+
+## Whether a HUD panel that is up over the chart (the gold banner, the progress callout) covers rect.
+func _hud_covers(rect: Rect2) -> bool:
+	for panel: Control in [_banner, _callout]:
+		if panel != null and panel.visible and panel.get_global_rect().intersects(rect):
+			return true
+	return false
 
 
 ## --- Oxygen Boost ----------------------------------------------------------------------------
 func _on_survivor_critical(_survivor: Survivor) -> void:
 	if manager.boost_armed:
+		_boost_button.keep_out = _keep_out_rects()
 		_boost_button.nudge()
 
 
@@ -1999,7 +2056,8 @@ func _dinghy_hint() -> String:
 
 func _float_text_at(text: String, color: Color, where: Vector2) -> void:
 	var bubble := FloatingText.new(text, color)
-	var half := ThemeDB.fallback_font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x * 0.5 + 18.0
+	# Half its widest (it pops in a quarter larger), so all of it stays inside the chart.
+	var half := FloatingText.life_rect(text, Vector2.ZERO).size.x * 0.5
 	bubble.position = where + Vector2(0, -40)
 	bubble.position.x = clampf(bubble.position.x, 30.0 + half, 1122.0 - half)
 	$World.add_child(bubble)

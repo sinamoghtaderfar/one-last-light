@@ -14,7 +14,12 @@ extends SceneTree
 ## - the LEVEL COMPLETE screen of Levels 1-9: no star reasons, no survivor count, evenly stacked;
 ## - Level 1's MOVE YOUR MOUSE and MOVE YOUR BOAT hints stay at least 5 s however soon the player
 ##   acts, remember an early action, still react at once after 5 s, pause with the game, restart
-##   on a retry, and never hold back aiming or steering.
+##   on a retry, and never hold back aiming or steering;
+## - nothing covers anything else (the UI overlap audit): MOVE YOUR BOAT and the E prompts make room
+##   for the gold banner, the callout and the survivors' AIR readouts; speech bubbles keep off the
+##   HARBOR sign and out from under the banner; the heart-break caption keeps off the LIGHTHOUSE
+##   label; the Oxygen Boost hint keeps off the AIR readouts; and the bottom line starts every attempt
+##   empty. Every duration and fade involved is unchanged.
 ## Main's _process is off; the suite steps every animation by hand.
 
 const STEP := 1.0 / 60.0
@@ -26,6 +31,9 @@ const REQUIRED_HUD_TEXT := ["ONE LAST LIGHT", "LEVEL 1"]
 ## The bar is icons now: none of the old captions remain.
 const FORBIDDEN_HUD_TEXT := ["TIME", "ABOARD", "DELIVERED", "LOST", "STAR BANK", "SURVIVOR HEARTS", "LIVES", "FOG", "STORM", "EMERGENCY"]
 const WIDGETS := ["Seats", "LifeHearts", "Progress", "Points"]
+## The Oxygen Boost hint's usual place, to the right of its button at (36, 452).
+const BOOST_HINT_USUAL := Rect2(122, 462, 250, 58)
+const WARNING_1 := "Careful! If one person drowns, the game is lost."
 
 var checks: int = 0
 var failures: Array[String] = []
@@ -70,6 +78,22 @@ func _run() -> void:
 	await _check_mouse_hint_minimum()
 	await _boot(1)
 	await _check_boat_hint_minimum()
+	await _boot(1)
+	_check_move_hint_clear_of_banner()
+	await _boot(1)
+	_check_move_hint_banner_mid_hint()
+	await _boot(1)
+	_check_move_hint_nowhere_clear()
+	await _boot(1)
+	_check_prompt_placement()
+	await _boot(1)
+	_check_bubbles_clear()
+	await _boot(1)
+	_check_heart_caption_clear()
+	await _boot(1)
+	_check_notice_cleared_between_attempts()
+	await _boot(5)
+	_check_boost_hint_clear()
 	_finish()
 
 
@@ -713,6 +737,403 @@ func _check_boat_hint_minimum() -> void:
 	sections_done += 1
 
 
+# --- UI overlap audit -------------------------------------------------------------------------
+# No frames pass in these sections (everything is stepped by hand), so nothing the tree runs on its
+# own (the beam, oxygen) moves anything meanwhile. Survivors are put on fixed spots, so the random
+# layout cannot make a check pass or fail by chance.
+
+## Level 1, the reported overlap: someone is seen just as the progress callout ends, so the gold
+## warning is up when the boat arrives and MOVE YOUR BOAT appears. The panel used to sit over the boat,
+## partly under the banner. Now it sits under the boat, both whole; it stays there until it goes; the
+## banner, the hint's 5 s and the fades keep their times; pause and retry leave nothing behind.
+func _check_move_hint_clear_of_banner() -> void:
+	sections_started += 1
+	var banner := main.get("_banner") as Panel
+	var callout := main.get("_callout") as Panel
+	_expect((main.get("_hud") as CanvasLayer).layer > (main.get("_tour_layer") as CanvasLayer).layer,
+		"The HUD (banner, callout, title card) draws over the tour layer, so the tour has to keep out of its way")
+	_launch()
+	_place_survivors([Vector2(330, 260), Vector2(520, 470)])
+	main.call("_on_first_mouse_move")
+	_step_level_one(6.6)
+	_expect(not callout.visible and not banner.visible and not tour.move_showing and main.get("_late_arrival") == true,
+		"Level 1, 6.6 s after the first mouse move: the callout has gone and the boat is sailing in")
+	manager.survivors[0].discover()
+	var warning := (main.get("_banner_label") as Label).text
+	var expected: float = main.call("reading_seconds", warning)
+	var banner_up := 0.0
+	var guard := 0
+	while not tour.move_showing and guard < 600:
+		_step_level_one(STEP)
+		banner_up += STEP
+		guard += 1
+	var panel := tour.move_panel_rect()
+	var banner_box := banner.get_global_rect()
+	_expect(warning == WARNING_1 and tour.move_showing and banner.visible and banner.modulate.a > 0.99,
+		"Someone seen then: the warning is fully up when MOVE YOUR BOAT appears (%.1f s into its %.1f s)" % [banner_up, expected])
+	_expect(_panel_under_boat() and not panel.intersects(banner_box),
+		"The hint sits under the boat instead, clear of the banner (%.0f px apart)" % (panel.position.y - banner_box.end.y))
+	_expect(TourOverlay.SEA.encloses(panel) and panel.position.y >= boat.global_position.y + TourOverlay.MOVE_LIFT - 0.5,
+		"It stays inside the chart and clear of the spotlight on the boat")
+	_expect(_clear_of_readouts(panel), "and clear of every survivor's AIR readout")
+	var apart := true
+	var steady := true
+	guard = 0
+	while banner.visible and guard < 600:
+		_step_level_one(STEP)
+		banner_up += STEP
+		apart = apart and not tour.move_panel_rect().intersects(banner.get_global_rect())
+		steady = steady and _panel_under_boat()
+		guard += 1
+	_expect(apart and steady, "While both are up they never overlap, and the panel never jumps back over the boat")
+	_expect(absf(banner_up - expected) < 0.1, "The warning still gets its whole %.1f s (%.1f s)" % [expected, banner_up])
+	_expect(tour.move_showing and tour.move_alpha > 0.99 and _panel_under_boat(),
+		"After the banner has gone the hint is still fully shown, still under the boat (%.1f s up)" % tour.move_shown_seconds)
+	main.call("_toggle_pause")
+	main.call("_advance_tour", STEP)
+	_expect(not tour.visible, "Paused: the tour is hidden")
+	main.call("_toggle_pause")
+	_step_level_one(STEP)
+	_expect(tour.visible and tour.move_showing and _panel_under_boat(), "Resumed: the hint is back where it was")
+	_expect(is_equal_approx(TourOverlay.MIN_MOVE_SECONDS, 5.0) and is_equal_approx(TourOverlay.FADE_IN, 0.45) and is_equal_approx(TourOverlay.FADE_OUT, 0.35)
+		and is_equal_approx(main.get("BANNER_FADE_SECONDS"), 0.6),
+		"The hint's 5 s minimum, its fades and the banner's fade are unchanged")
+	_lose_and_retry()
+	_expect(not tour.move_showing and not tour.is_move_panel_below(), "After a retry nothing of it is left")
+	_place_survivors([Vector2(330, 260), Vector2(520, 470)])
+	_bring_boat_in()
+	main.call("_advance_tour", STEP)
+	_expect(tour.move_showing and not tour.is_move_panel_below() and not banner.visible,
+		"With no banner up the retried level shows the hint over the boat again")
+	sections_done += 1
+
+
+## Level 1: with nothing in the way MOVE YOUR BOAT sits over the boat as before. A banner that comes
+## up while it is shown moves it under the boat once; it stays there, and still goes when the player
+## steers after its 5 s.
+func _check_move_hint_banner_mid_hint() -> void:
+	sections_started += 1
+	var banner := main.get("_banner") as Panel
+	_launch()
+	_place_survivors([Vector2(330, 260), Vector2(520, 470)])
+	main.call("_on_first_mouse_move")
+	var guard := 0
+	while not tour.move_showing and guard < 900:
+		_step_level_one(STEP)
+		guard += 1
+	var panel := tour.move_panel_rect()
+	_expect(tour.move_showing and not banner.visible and not tour.is_move_panel_below() and panel.end.y <= boat.global_position.y - TourOverlay.MOVE_LIFT + 0.5,
+		"Level 1 with no banner up: MOVE YOUR BOAT sits over the boat, as before")
+	_step_level_one(1.0)
+	manager.survivors[0].discover()
+	_step_level_one(STEP)
+	_expect(banner.visible and _panel_under_boat() and not tour.move_panel_rect().intersects(banner.get_global_rect()),
+		"A banner that comes up while the hint is shown moves it under the boat, clear of the banner")
+	var steady := true
+	guard = 0
+	while banner.visible and guard < 600:
+		_step_level_one(STEP)
+		steady = steady and _panel_under_boat() and not tour.move_panel_rect().intersects(banner.get_global_rect())
+		guard += 1
+	_expect(steady and tour.move_showing, "It stays there, clear, until the banner has gone, and the hint is still up")
+	Input.action_press("move_left")
+	_step_level_one(STEP)
+	Input.action_release("move_left")
+	_expect(not tour.move_showing and tour.move_shown_seconds >= TourOverlay.MIN_MOVE_SECONDS,
+		"Past its 5 s, the first steering key still dismisses it at once")
+	sections_done += 1
+
+
+## Level 1, the rare case with no clear spot: the banner is over the space above the boat and a
+## survivor's AIR readout is in the space below it (too low to move past). MOVE YOUR BOAT then still
+## never goes under the banner (which would hide its title), even where that would cover fewer pixels:
+## it covers part of the readout, as little as it can.
+func _check_move_hint_nowhere_clear() -> void:
+	sections_started += 1
+	var banner := main.get("_banner") as Panel
+	_launch()
+	_place_survivors([Vector2(795, 450), Vector2(330, 260)])
+	manager.survivors[0].discover() # Seen before the mouse moves: the warning waits for the callout.
+	main.call("_on_first_mouse_move")
+	var guard := 0
+	while not tour.move_showing and guard < 900:
+		_step_level_one(STEP)
+		guard += 1
+	var at := boat.global_position
+	var left := clampf(at.x - TourOverlay.MOVE_PANEL.x * 0.5, TourOverlay.SEA.position.x + 8, TourOverlay.SEA.end.x - TourOverlay.MOVE_PANEL.x - 8)
+	var above := Rect2(Vector2(left, at.y - TourOverlay.MOVE_LIFT - TourOverlay.MOVE_PANEL.y), TourOverlay.MOVE_PANEL)
+	var below := Rect2(Vector2(left, at.y + TourOverlay.MOVE_LIFT), TourOverlay.MOVE_PANEL)
+	var under_banner := above.intersection(banner.get_global_rect()).get_area()
+	var readout := _readout_cover(below)
+	var panel := tour.move_panel_rect()
+	_expect(banner.visible and tour.move_showing and under_banner > 0.0 and readout > under_banner,
+		"Level 1: the banner is over the space above the boat, and more of an AIR readout is in the space below (%.0f against %.0f px²)" % [readout, under_banner])
+	_expect(panel == below and not panel.intersects(banner.get_global_rect()),
+		"MOVE YOUR BOAT still does not go under the banner (it would hide its title): it sits under the boat")
+	sections_done += 1
+
+
+## Level 1's E prompts keep clear of the survivor's AIR readout and of the banner: over the boat as
+## before when that is clear, under the boat when the space above is taken, and pushed further down
+## past the readout when the boat is just under the survivor at the top of the chart.
+func _check_prompt_placement() -> void:
+	sections_started += 1
+	var banner := main.get("_banner") as Panel
+	_launch()
+	_place_survivors([Vector2(300, 330), Vector2(900, 470)])
+	_bring_boat_in()
+	_step_tour(5.2)
+	Input.action_press("move_left")
+	_step_tour(STEP)
+	Input.action_release("move_left")
+	var person := manager.survivors[0]
+	person.discover()
+	_finish_banner()
+	_expect(not tour.move_showing and not banner.visible, "(the movement hint and the first-sighting warning are over)")
+	boat.global_position = person.global_position + Vector2(24, 0)
+	_step_tour(0.3)
+	var prompt := tour.prompt_rect()
+	_expect(tour.prompt_text == "Press E to pick up the survivor" and prompt.end.y <= boat.global_position.y and not prompt.intersects(person.readout_rect()),
+		"Beside a survivor the pickup prompt sits over the boat as before, clear of their AIR readout")
+	boat.global_position = person.global_position + Vector2(0, 30)
+	_step_tour(STEP)
+	prompt = tour.prompt_rect()
+	_expect(tour.prompt_text != "" and prompt.position.y > boat.global_position.y and not prompt.intersects(person.readout_rect()) and TourOverlay.SEA.encloses(prompt),
+		"Just under the survivor it goes under the boat instead, off their readout and inside the chart")
+	person.global_position = Vector2(330, 190)
+	boat.global_position = Vector2(352, 192)
+	main.call("_show_banner", WARNING_1, true)
+	_step_tour(STEP)
+	prompt = tour.prompt_rect()
+	_expect(tour.prompt_text != "" and not prompt.intersects(banner.get_global_rect()) and not prompt.intersects(person.readout_rect()) and TourOverlay.SEA.encloses(prompt),
+		"At the top of the chart with the banner up it goes under the boat, past the readout, clear of the banner")
+	boat.global_position = person.global_position
+	manager.try_interact()
+	boat.global_position = harbor.global_position
+	_step_tour(0.3)
+	prompt = tour.prompt_rect()
+	_expect(tour.prompt_text == "Press E to drop off the survivor" and not prompt.intersects(harbor.sign_rect()) and TourOverlay.SEA.encloses(prompt),
+		"At the harbor the drop-off prompt sits under the HARBOR sign without touching it")
+	sections_done += 1
+
+
+## Speech bubbles keep clear of what they would cover: the drop-off "Bye!" rises from just above the
+## HARBOR sign (also while it blinks BRING THEM HERE), and near the top of the chart, while the banner
+## or the callout is up, "Got you!" sits under the boat pointing up instead of hiding behind them.
+func _check_bubbles_clear() -> void:
+	sections_started += 1
+	var banner := main.get("_banner") as Panel
+	var callout := main.get("_callout") as Panel
+	_launch()
+	_place_survivors([Vector2(700, 420), Vector2(420, 205)])
+	_bring_boat_in()
+	var person := manager.survivors[0]
+	boat.global_position = person.global_position
+	manager.try_interact()
+	boat.global_position = harbor.global_position
+	_clear_bubbles()
+	manager.try_interact()
+	var bubble := _last_bubble()
+	var path := Rect2() if bubble == null else FloatingText.life_rect(bubble.text, bubble.position)
+	_expect(bubble != null and bubble.text.begins_with("Bye") and not bubble.tail_up and not path.intersects(harbor.sign_rect()),
+		"At the drop-off the \"Bye!\" bubble rises clear of the HARBOR sign (%.0f px above it)" % (harbor.sign_rect().position.y - path.end.y))
+	_expect(TourOverlay.SEA.encloses(path), "and stays inside the chart")
+	harbor.set_calling(true)
+	_clear_bubbles()
+	main.call("_float_text", "Bye, everyone! You're safe.", HudIcons.GOLD)
+	bubble = _last_bubble()
+	path = FloatingText.life_rect(bubble.text, bubble.position)
+	_expect(not path.intersects(harbor.sign_rect()) and TourOverlay.SEA.encloses(path),
+		"While the harbor blinks BRING THEM HERE the longer bubble rises clear of that too")
+	harbor.set_calling(false)
+	_expect(callout.visible and not banner.visible, "(the progress callout is up)")
+	boat.global_position = Vector2(576, 200)
+	_clear_bubbles()
+	main.call("_float_text", "Got you!", Color("6fe39a"))
+	bubble = _last_bubble()
+	path = FloatingText.life_rect(bubble.text, bubble.position, true)
+	_expect(bubble.tail_up and not path.intersects(callout.get_global_rect()) and path.position.y >= boat.global_position.y + 12.0,
+		"Under the progress callout \"Got you!\" sits under the boat pointing up, clear of the callout and the hull")
+	while callout.visible:
+		main.call("_advance_callout", STEP)
+	boat.global_position = Vector2(420, 205)
+	_clear_bubbles()
+	main.call("_float_text", "Got you!", Color("6fe39a"))
+	bubble = _last_bubble()
+	_expect(not bubble.tail_up and bubble.position.y < boat.global_position.y, "With nothing over it the bubble rises above the boat as before")
+	main.call("_show_banner", WARNING_1, true)
+	boat.global_position = manager.survivors[1].global_position
+	_clear_bubbles()
+	manager.try_interact()
+	bubble = _last_bubble()
+	path = Rect2() if bubble == null else FloatingText.life_rect(bubble.text, bubble.position, true)
+	_expect(bubble != null and bubble.text == "Got you!" and bubble.tail_up and not path.intersects(banner.get_global_rect()) and TourOverlay.SEA.encloses(path) and path.position.y >= boat.global_position.y + 12.0,
+		"A pickup near the top while the banner is up: \"Got you!\" under the boat, clear of the banner, inside the chart")
+	_expect(is_equal_approx(FloatingText.DURATION, 1.4) and is_equal_approx(FloatingText.RISE_SPEED, 22.0), "Bubbles keep their 1.4 s and their rise")
+	sections_done += 1
+
+
+## The heart-break's caption sits under the heart and clear of the LIGHTHOUSE label in every level (it
+## used to print across it), inside the chart; the animation keeps its times.
+func _check_heart_caption_clear() -> void:
+	sections_started += 1
+	var lighthouse := main.get("lighthouse") as Lighthouse
+	_launch()
+	_bring_boat_in()
+	_lose(manager.survivors[0])
+	var caption := heart_break.caption_rect()
+	_expect(heart_break.is_playing() and heart_break.caption.begins_with("Survivor") and not caption.intersects(lighthouse.label_rect()),
+		"Level 1 lost: the caption \"%s\" is clear of the LIGHTHOUSE label (%.0f px below it)" % [heart_break.caption, caption.position.y - lighthouse.label_rect().end.y])
+	heart_break.caption = "Survivor 12 drowned  ·  2 lives left" # (fixture) the longest caption a level can show
+	var clear := true
+	for index in range(manager.levels.size()):
+		manager.load_level(index)
+		clear = clear and not heart_break.caption_rect().intersects(lighthouse.label_rect())
+	caption = heart_break.caption_rect()
+	_expect(clear, "Levels 1-10: even the longest caption never touches the LIGHTHOUSE label")
+	_expect(TourOverlay.SEA.encloses(caption) and caption.position.y >= HeartBreak.CENTER.y + HeartBreak.HEART_SIZE.y * 0.5,
+		"It sits under the heart, inside the chart")
+	_expect(is_equal_approx(HeartBreak.DURATION, 1.6) and is_equal_approx(HeartBreak.RISE, 0.4) and is_equal_approx(HeartBreak.SPLIT, 0.7),
+		"The heart-break keeps its 1.6 s and its phases")
+	sections_done += 1
+
+
+## The bottom line starts every attempt empty: the last attempt's news ("Survivor 01 drowned...") no
+## longer sits under the retry's countdown or behind the level map; the new round's notices still show.
+func _check_notice_cleared_between_attempts() -> void:
+	sections_started += 1
+	var notice := main.get("_notice") as Label
+	_launch()
+	_bring_boat_in()
+	_lose(manager.survivors[0])
+	var news := notice.text
+	_expect(news != "", "Level 1 lost: the bottom line says what happened (\"%s\")" % news)
+	_step_heart_break()
+	var retry := (main.get("_menu") as Control).find_child("ReplayButton", true, false) as Button
+	retry.pressed.emit()
+	_expect(main.get("_intro_active") == true and notice.text == "", "During the retry's countdown the line is empty, not the last attempt's news")
+	_launch()
+	_expect(manager.round_active and notice.text != news, "The retried round starts without it")
+	manager.notification.emit("Delivered 1 to the harbor.", "success")
+	_expect(notice.text == "Delivered 1 to the harbor.", "Notices of the new round show as usual")
+	main.call("_leave_level")
+	_expect(notice.text == "", "Leaving the level empties it too")
+	sections_done += 1
+
+
+## Level 5: the Oxygen Boost hint keeps off the AIR readouts. It moves lower beside its button, or
+## above it, when a survivor in view is where it would go, and takes the place that covers least when
+## every one is taken. Survivors not yet seen do not move it. It keeps its 4 s and stays put meanwhile.
+func _check_boost_hint_clear() -> void:
+	sections_started += 1
+	_launch()
+	manager.boost_armed = true # (fixture) the boost taken into the level
+	main.call("_advance_boost_button", STEP)
+	var button := main.get("_boost_button") as BoostButton
+	_expect(button.visible and button.get_global_rect() == Rect2(36, 452, 76, 86), "Level 5 with the boost: the button is in its place")
+	for k in range(manager.survivors.size()):
+		var person := manager.survivors[k]
+		person.global_position = Vector2(640 + 110 * (k % 4), 260 + 120 * (k / 4))
+		person.discover()
+	var critical := manager.survivors[0]
+	_cross_into_red(critical)
+	_expect(button.hint_visible() and button.hint_rect() == BOOST_HINT_USUAL, "With nobody near it the hint sits in its usual place, beside the button")
+	var blocker := manager.survivors[1]
+	blocker.global_position = Vector2(300, 440)
+	_cross_into_red(critical)
+	var spot := button.hint_rect()
+	_expect(button.hint_visible() and spot != BOOST_HINT_USUAL and _clear_of_readouts(spot) and not spot.intersects(button.get_global_rect()) and TourOverlay.SEA.encloses(spot),
+		"Someone in view where it would go: the hint moves (to %s), off every AIR readout and the button, inside the chart" % spot.position)
+	var held := true
+	for i in range(roundi(3.9 / STEP)):
+		button.advance(STEP)
+		held = held and button.hint_rect() == spot
+	_expect(held and button.hint_visible(), "It stays where it is for the whole hint (still up after 3.9 s)")
+	for i in range(roundi(0.2 / STEP)):
+		button.advance(STEP)
+	_expect(not button.hint_visible(), "and goes after its 4 s, as before")
+	blocker.global_position = Vector2(250, 470)
+	_cross_into_red(critical)
+	spot = button.hint_rect()
+	_expect(spot.end.y <= button.global_position.y and _clear_of_readouts(spot) and TourOverlay.SEA.encloses(spot),
+		"Both places beside the button taken: the hint sits above the button, still clear")
+	manager.survivors[2].global_position = Vector2(300, 360)
+	_cross_into_red(critical)
+	var covers: Array[float] = []
+	for corner: Vector2 in BoostButton.HINT_SPOTS:
+		covers.append(_readout_cover(Rect2(button.global_position + corner, BoostButton.HINT_SIZE)))
+	var chosen := _readout_cover(button.hint_rect())
+	_expect(covers.min() > 0.0 and is_equal_approx(chosen, covers.min()),
+		"Every place taken: it takes the one that covers least (%.0f of %s px²)" % [chosen, covers])
+	manager.survivors[2].global_position = Vector2(860, 500)
+	blocker.global_position = Vector2(300, 440)
+	blocker.reset_survivor() # Back in the dark: not seen yet.
+	_cross_into_red(critical)
+	_expect(button.hint_rect() == BOOST_HINT_USUAL, "Someone not yet seen does not move it: where it goes gives nobody away")
+	sections_done += 1
+
+
+## MOVE YOUR BOAT is drawn under the boat (not only flagged so).
+func _panel_under_boat() -> bool:
+	return tour.is_move_panel_below() and tour.move_panel_rect().position.y > boat.global_position.y
+
+
+## Steps the callout, the banner, the boat's late arrival and the tour together, as main's _process does.
+func _step_level_one(seconds: float) -> void:
+	for i in range(roundi(seconds / STEP)):
+		main.call("_advance_callout", STEP)
+		main.call("_advance_banner", STEP)
+		main.call("_advance_late_arrival", STEP)
+		main.call("_advance_tour", STEP)
+
+
+func _place_survivors(points: Array) -> void:
+	for index in range(points.size()):
+		manager.survivors[index].global_position = points[index]
+
+
+func _finish_banner() -> void:
+	var guard := 0
+	while (main.get("_banner") as Panel).visible and guard < 900:
+		main.call("_advance_banner", STEP)
+		guard += 1
+
+
+## Whether rect is clear of the AIR readout of every survivor in view.
+func _clear_of_readouts(rect: Rect2) -> bool:
+	return is_zero_approx(_readout_cover(rect))
+
+
+## How much of the AIR readouts of the survivors in view rect covers, in square pixels.
+func _readout_cover(rect: Rect2) -> float:
+	var area := 0.0
+	for person in manager.survivors:
+		if person.state == Survivor.State.ACTIVE and person.visible:
+			area += rect.intersection(person.readout_rect()).get_area()
+	return area
+
+
+## Lets a survivor's air cross into the red (the boost hint's cue), from just above it.
+func _cross_into_red(person: Survivor) -> void:
+	person.oxygen_remaining = person.critical_seconds() + 0.05
+	person._process(0.1)
+
+
+func _clear_bubbles() -> void:
+	for node in main.get_node("World").get_children():
+		if node is FloatingText:
+			main.get_node("World").remove_child(node)
+			node.queue_free()
+
+
+func _last_bubble() -> FloatingText:
+	var found: FloatingText = null
+	for node in main.get_node("World").get_children():
+		if node is FloatingText:
+			found = node
+	return found
+
+
 ## Holds a real key (as a physical key event) for some physics frames while the tour is stepped
 ## alongside, then lets go. Returns how far the boat moved meanwhile.
 func _hold_key(keycode: Key, frames: int) -> Vector2:
@@ -746,7 +1167,7 @@ func _expect(condition: bool, description: String) -> void:
 
 func _finish() -> void:
 	Input.action_release("move_left")
-	_expect(sections_started == sections_done and sections_done >= 12, "Every test section ran to its end (%d of %d)" % [sections_done, sections_started])
+	_expect(sections_started == sections_done and sections_done >= 20, "Every test section ran to its end (%d of %d)" % [sections_done, sections_started])
 	print("HUD SUITE: %d/%d checks passed" % [checks - failures.size(), checks])
 	if is_instance_valid(main):
 		main.queue_free()

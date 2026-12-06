@@ -62,6 +62,13 @@ func aim_at(point: Vector2, delta: float) -> void:
 		queue_redraw()
 
 
+## The LIGHTHOUSE name under the tower, in global coordinates.
+func label_rect() -> Rect2:
+	var font := ThemeDB.fallback_font
+	var width := font.get_string_size("LIGHTHOUSE", HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12).x
+	return get_global_transform() * Rect2(Vector2(-46, 70 - font.get_ascent(12)), Vector2(width, font.get_height(12)))
+
+
 func is_illuminated(world_position: Vector2) -> bool:
 	var offset: Vector2 = world_position - global_position
 	if not enabled or offset.length() > beam_length:

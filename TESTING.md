@@ -1,6 +1,6 @@
 # Verification — One Last Light, ten-level campaign
 
-Branch `feature/ten-level-campaign`, based on `origin/main` at `7ad8ba4`. Everything below was run on **Windows 11** with the official Godot **4.7.2 Standard** console build (`4.7.2.stable.official.ed1daf0bf`): headless for the suites, in a real window for the rendered review, and as a single-threaded **Web export** in the Claude desktop app's built-in Chromium browser. It was not run on macOS or Linux, in Firefox or Safari, or at display sizes other than 1152 × 648.
+Branch `feature/ten-level-campaign`, based on `origin/main` at `7ad8ba4`. Everything below was run on **Windows 11** with the official Godot **4.7.2 Standard** console build (`4.7.2.stable.official.ed1daf0bf`): headless for the suites, in a real window for the rendered review, and as a single-threaded **Web export** in the Claude desktop app's built-in Chromium browser. It was not run on macOS or Linux, or in Firefox or Safari. Window sizes other than 1152 × 648 (800 × 600 up to 2560 × 1080) were checked only for the UI overlap audit below.
 
 ## Reproduce
 
@@ -191,6 +191,69 @@ Mutation checks (all 6 caught):
 
 Real window, Level 5 with the boost brought along: the button is lit while six survivors are in the water. With five delivered and the sixth aboard, it is greyed and faded in the same spot, at the lower left of the sea.
 
+## UI overlap and visual quality audit
+
+Branch `feature/ui-overlap-audit`, based on `origin/main` at `b86a0d4`. The whole game was played and captured in a real window by throwaway scripts: the level map, the briefing, the countdowns and title cards, the Level 1 tutorial in a fast and a slow version, the pickup and drop-off prompts, the HUD, the banners and notices, the upgrade moments, the shop and its tour, the purchase stamp, the results screens, the pause menu, a retry, the Level 10 last signal, the finale and the campaign summary. Each run printed every on-screen panel, label and bubble, and every place where two of them overlapped, and every screenshot was inspected. Gameplay, difficulty, stars, Light Points, the boost and upgrade logic, prices, unlocks, controls, every tutorial minimum, every notice and banner time, and every gameplay timer are unchanged.
+
+| Problem | When it happened | Fix | Checked in the real window |
+| --- | --- | --- | --- |
+| **MOVE YOUR BOAT under the gold banner** (the reported one) | Level 1, when someone is seen about 6.5–8 s after the first mouse move. The banner is then up when the boat arrives. The panel above the boat at the harbor (x 790–1120, y 142–270) ran under the right end of the banner (x 276–876, y 122–166). The HUD layer draws over the tour layer, so the banner hid the panel's title. | Main hands the tour the rects it must keep clear every frame: the HUD panels that are up (banner, callout, title card) and the AIR readout of every survivor in view. The panel then sits under the boat, and stays there until it has gone, so it never jumps while being read. If the space under the boat is blocked too, it takes the side that hides less, and going under a HUD panel counts 1000× (it would hide the panel's title). | Yes, with the banner up at arrival, the banner coming up during the hint, and the "nowhere clear" case |
+| **E prompt over a survivor's AIR readout** | When the boat is just under a survivor, the prompt above the boat covered their air timer. At the top of the chart there is no room above at all. | The prompt uses the same keep-out rule: under the boat, pushed further down past the readout. | Yes, boat under the survivor, and at the top edge with the banner up |
+| **"Bye!" across the HARBOR sign** | Every drop-off: the bubble rose through the HARBOR label, and through BRING THEM HERE while the harbor called. | The bubble starts 4 px above the sign (`Harbor.sign_rect()`). | Yes |
+| **"Got you!" hidden under the banner or callout** | Pickups near the top of the chart while one of those panels is up (they draw over the world). | The bubble sits under the boat with its tail pointing up (`FloatingText.tail_up`). | Yes |
+| **Heart-break caption across the LIGHTHOUSE label** | Every lost life, in every level: the caption's baseline (y 420) printed through the label (baseline 412). | Caption 30 px lower, with a dark outline so it reads over the dimmed chart (`HeartBreak.caption_rect()`). Animation times unchanged. | Yes, Levels 1 and 3 |
+| **Last attempt's news under the retry countdown** | After a loss, "Survivor 01 lost…" stayed on the bottom line through the retry's countdown and on the map. The notice only counts down while a round runs. | The line is emptied when an attempt starts or the level is left. | Yes |
+| **Oxygen Boost hint over AIR readouts** | Levels 5–10, each time someone's air turns red. Over 300 random layouts per level, a survivor's readout sat under the hint's usual spot in 55–90% of attempts. | Main hands the hint the same keep-out rects. It sits in its usual place, lower beside the button, or above it: the first that covers nothing, else the one that covers least. Survivors still in the dark do not count, so its position never gives them away. It stays put for its 4 s. | Yes: usual place, moved lower, and above (every spot taken) |
+| **Bubbles past the chart edge while popping in** | Long bubbles near the chart's left or right edge, for the 0.18 s pop-in at 1.25× size. Up to about 25 px for "Boat full!…". Found by the new tests. | The horizontal clamp uses the bubble's widest size (`FloatingText.life_rect()`). | Yes, "Boat full!" at the right edge, captured during its pop-in |
+
+Window sizes, in a real window: 800 × 600, 1024 × 768, 1152 × 648, 1280 × 720, 1920 × 1080 and 2560 × 1080. Screens checked: the level map, the move hint with the banner, the shop tour and the campaign summary. The project's `canvas_items` / `keep` stretch scales the 1152 × 648 layout as a whole, with bars on 4:3 and 21:9. The layout is identical at every size. At 800 × 600 (an 800 × 450 picture) the smallest text is small but readable. No responsive layout was needed, so none was added.
+
+Looked at and left as designed:
+- **Dimmed by design.** MOVE YOUR BOAT covers the dimmed HARBOR label while the spotlight is on the boat. The shop tour's first tooltip covers part of the dimmed "Upgrades are optional" line. The pause menu's shade dims a banner that is still up; its time does not run while paused.
+- **Bubbles under other things.** A speech bubble can pass over a world label for part of its 1.4 s. A banner that comes up within 1.4 s of a pickup near the top draws over that bubble's end.
+- **Rare unavoidable cases.** Where every spot is taken, the boost hint, and in a rare Level 1 layout MOVE YOUR BOAT, still cover part of one readout, the least they can.
+
+`hud_suite.gd` grew from 261 to 311 checks, in eight new sections. All of them step the game by hand and put survivors on fixed spots, so no random layout can make a check pass or fail.
+- **MOVE YOUR BOAT and the banner.**
+  - The banner is up when the hint appears: the panel goes under the boat, inside the chart, clear of the spotlight and every readout.
+  - They never overlap while both are up, and the panel never jumps back.
+  - The banner still gets its whole 6.4 s.
+  - Pause hides the tour and brings it back in place.
+  - A retry resets everything.
+  - The 5 s minimum, the tour's fades and the banner's fade are unchanged.
+- **Banner arriving mid-hint.** The panel sits over the boat with no banner. A banner coming up moves it under the boat once, and a key after 5 s still dismisses it.
+- **Nowhere clear.** It never goes under the banner, even where that would cover fewer pixels.
+- **E prompts.** They stay over the boat beside a survivor, go under the boat when just below one, are pushed past the readout at the top edge with the banner up, and stay clear of the HARBOR sign.
+- **Speech bubbles.**
+  - "Bye!" is clear of the HARBOR sign, both normal and calling, and inside the chart.
+  - "Got you!" goes under the boat while the callout or the banner is up, and over the boat otherwise. This uses the real pickup path.
+  - Bubble time and rise are unchanged.
+- **Heart-break caption.** It is clear of the LIGHTHOUSE label after a real loss, and for the longest caption in all ten levels. It sits under the heart, inside the chart, and its times are unchanged.
+- **Bottom line.** It is empty during the retry's countdown and after leaving the level, while new notices still show.
+- **Oxygen Boost hint.** It sits in its usual place, moves when someone is in view there, stays put for 3.9 s and goes at 4 s. It moves above the button when both spots beside it are taken, takes the least-covering spot when all are taken, and ignores survivors not yet seen.
+
+Mutation checks for this change. Each is a one-line break in a throwaway copy, run against `hud_suite.gd` and reverted afterwards. All 17 were caught. One break (HUD weight 1) first survived, because a banner pixel was counted twice. The cost was fixed to count each pixel once, and on a re-run it is caught.
+
+| Break | Result |
+| --- | --- |
+| Tour panels ignore the keep-out rects | fails (10) |
+| Main no longer hands the tour its keep-out rects | fails (10) |
+| MOVE YOUR BOAT jumps back over the boat once the banner goes | fails (4) |
+| Survivors' AIR readouts not kept clear | fails (5) |
+| Survivors still in the dark kept clear too (a hint would give them away) | fails (1) |
+| A prompt not moved further down past a readout | fails (1) |
+| No clear spot: back to always going over the boat | fails (1) |
+| No clear spot: a pixel under the banner weighs no more than a readout's | fails (1) |
+| Main no longer tells the tour which rects are HUD panels | fails (1) |
+| "Bye!" rises across the HARBOR sign again | fails (2) |
+| "Got you!" stays behind the banner | fails (2) |
+| Bubble kept inside the chart only at its normal size | fails (2) |
+| Heart-break caption back across the LIGHTHOUSE label | fails (2) |
+| The last attempt's news stays on the bottom line | fails (2) |
+| Boost hint always in its usual place | fails (3) |
+| Main no longer hands the boost hint its keep-out rects | fails (3) |
+| Boost hint takes the spot that covers most when all are taken | fails (3) |
+
 ## Results (final run)
 
 | Run | Before the campaign work | After the campaign and shop tour | Now | Time |
@@ -199,14 +262,14 @@ Real window, Level 5 with the boost brought along: the button is lit while six s
 | `runtime_suite.gd` | 76/76 | 76/76 | 76/76 | 1 s |
 | `tutorial_suite.gd` | 79/79 | 79/79 | 79/79 | 1 s |
 | `intro_suite.gd` | 127/127 | 127/127 | 127/127 | 1 s |
-| `hud_suite.gd` | 86/86 | 111/111 | 261/261 | 4 s |
+| `hud_suite.gd` | 86/86 | 111/111 | 311/311 | 4 s |
 | `progression_suite.gd` | 150/150 | 253/253 | 313/313 | 15 s |
 | `expansion_suite.gd` | — | 115/115 | 118/118 | 47 s |
 | `shop_tour_suite.gd` | — | 63/63 | 65/65 | 1 s |
 | `balance_suite.gd` | 298/298 | 728/728 | 728/728 | 77 s |
-| **Total** | 816 | 1552 | **1767** | |
+| **Total** | 816 | 1552 | **1817** | |
 
-The "before" column was measured on `origin/main` at the start of this work. (The previous TESTING.md listed older counts from an earlier branch; they no longer matched the code.) Runtime and intro needed no changes, so their behaviour for Levels 1–5 is untouched. The suites run headless. The older suites press buttons by emitting `pressed`; the shop tour suite also pushes real mouse clicks and key actions through the viewport (see below). The middle column was run after the shop tour work (the counts are the same as before it except progression (+1), expansion (+1) and the new shop tour suite). "Now" is the final run after the announcement-timing and LEVEL COMPLETE change and the 5-second movement hints and the Oxygen Boost checks described above (1677/1677 after the first, 1710/1710 after the second, in which only hud changed, and 1747/1747 after the Oxygen Boost tests and 1767/1767 after the nobody-in-the-water fix, in both of which only progression changed); its middle column was re-measured on an untouched copy of the branch at the start of the first change (1552/1552).
+The "before" column was measured on `origin/main` at the start of this work. (The previous TESTING.md listed older counts from an earlier branch; they no longer matched the code.) Runtime and intro needed no changes, so their behaviour for Levels 1–5 is untouched. The suites run headless. The older suites press buttons by emitting `pressed`; the shop tour suite also pushes real mouse clicks and key actions through the viewport (see below). The middle column was run after the shop tour work (the counts are the same as before it except progression (+1), expansion (+1) and the new shop tour suite). "Now" is the final run after the announcement-timing and LEVEL COMPLETE change and the 5-second movement hints and the Oxygen Boost checks described above (1677/1677 after the first, 1710/1710 after the second, in which only hud changed, and 1747/1747 after the Oxygen Boost tests and 1767/1767 after the nobody-in-the-water fix, in both of which only progression changed, and 1817/1817 after the UI overlap audit, in which only hud changed); its middle column was re-measured on an untouched copy of the branch at the start of the first change (1552/1552).
 
 ### What changed in the existing suites (nothing was deleted or weakened)
 
@@ -325,7 +388,7 @@ Captured with `tests/tools/capture_screens.gd` and inspected: the level map at t
 3. **The last signal is a surprise** (not on the bar or the map card before it goes up). Some players may feel the level "moved the goalposts"; the banner and its fitted air are meant to keep it fair.
 4. **The economy allows 2500 of the 3000 points' worth of items**, so a player cannot own everything without improving old ratings. This is intentional but untested with players.
 5. **The planner for seven or eight survivors is a local search**, so the balance suite proves "a good order exists", not "the best order".
-6. **Unchanged from before:** no disk save (progress lives for the session), no audio, rocks do not block the beam, only 1152 × 648 was checked, and the Windows desktop export was not built in this run.
+6. **Unchanged from before:** no disk save (progress lives for the session), no audio, rocks do not block the beam, other window sizes were checked only for the UI overlap audit (the layout scales as a whole), and the Windows desktop export was not built in this run.
 7. The level-map cards were made slightly more compact (smaller number, star row and button) to fit ten; Levels 1–5's cards therefore look a little different from the five-level version.
 
 ## Remaining human playtests
