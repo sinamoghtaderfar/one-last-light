@@ -25,7 +25,9 @@ const TIP_RISE := 10.0
 const EDGE := 16.0
 const POINTER := 9.0
 const BURST_SECONDS := 1.0
-const BANNER_SECONDS := 1.9
+## How long the "... UNLOCKED!" stamp stays on the bought card. Long enough to read; it lets every
+## click through and sits on that card only, so the shop stays usable meanwhile.
+const BANNER_SECONDS := 5.0
 const SPARKS := 12
 
 var target: Control

@@ -7,11 +7,18 @@ extends SceneTree
 ## - the Level 1 guided tour: movement hint when the boat arrives, E prompts at a survivor and
 ##   at the harbor, nothing of it in other levels;
 ## - the first-sighting warning (Levels 1 and 3) and which levels make the boat wait for the mouse;
-## - the background no longer draws the fog and storm placeholders.
+## - the background no longer draws the fog and storm placeholders;
+## - how long the notice line and the gold banner stay (5-7 s, by length), that a less urgent
+##   notice still cannot cover a fresh urgent one, and that the banner never shares its spot
+##   with the Level 1 progress callout;
+## - the LEVEL COMPLETE screen of Levels 1-9: no star reasons, no survivor count, evenly stacked.
 ## Main's _process is off; the suite steps every animation by hand.
 
 const STEP := 1.0 / 60.0
+const SCREEN := Rect2(0, 0, 1152, 648)
 const LIVES := [1, 1, 2, 2, 3, 3, 3, 3, 3, 3]
+## Lines the LEVEL COMPLETE screen used to show; none of them may come back.
+const REMOVED_RESULT_TEXT := ["Finished: +1 star", "+1 star", "Nobody drowned", "air turned red", "missed", "delivered", "0 lost"]
 const REQUIRED_HUD_TEXT := ["ONE LAST LIGHT", "LEVEL 1"]
 ## The bar is icons now: none of the old captions remain.
 const FORBIDDEN_HUD_TEXT := ["TIME", "ABOARD", "DELIVERED", "LOST", "STAR BANK", "SURVIVOR HEARTS", "LIVES", "FOG", "STORM", "EMERGENCY"]
@@ -50,6 +57,12 @@ func _run() -> void:
 	await _boot(2)
 	await _check_no_tour_outside_level_one()
 	await _check_boat_wait_by_level()
+	await _boot(2)
+	await _check_notice_line()
+	await _boot(1)
+	await _check_banner_waits_for_callout()
+	await _boot(1)
+	await _check_results_screens()
 	_finish()
 
 
@@ -144,8 +157,32 @@ func _menu_contains(fragment: String) -> bool:
 	return false
 
 
+func _menu_node(node_name: String) -> Node:
+	var menu := main.get("_menu") as Control
+	return null if menu == null else menu.find_child(node_name, true, false)
+
+
 func _top_panel() -> Control:
 	return (main.get("_hud") as CanvasLayer).get_child(0) as Control
+
+
+## Steps main's whole _process (the notice line counts down there).
+func _step_main(seconds: float) -> void:
+	for i in range(roundi(seconds / STEP)):
+		main.call("_process", STEP)
+
+
+func _deliver_everyone() -> void:
+	var guard := 0
+	while manager.round_active and guard < 40:
+		guard += 1
+		for person in manager.survivors:
+			if person.state != Survivor.State.ACTIVE or boat.is_full():
+				continue
+			boat.global_position = person.global_position
+			manager.try_interact()
+		boat.global_position = harbor.global_position
+		manager.try_interact()
 
 
 # --- sections -------------------------------------------------------------------------------
@@ -211,9 +248,14 @@ func _check_level_one_tour() -> void:
 	var banner := main.get("_banner") as Panel
 	_expect(banner.visible and (main.get("_banner_label") as Label).text == "Careful! If one person drowns, the game is lost.",
 		"Level 1: the first sighting shows the one-life warning")
-	for i in range(int(5.2 / STEP)):
+	var warning_seconds: float = main.call("reading_seconds", (main.get("_banner_label") as Label).text)
+	_expect(warning_seconds >= 5.0 and warning_seconds <= 7.0, "It is given %.1f s on screen (5-7 s)" % warning_seconds)
+	for i in range(int(5.0 / STEP)):
 		main.call("_advance_banner", STEP)
-	_expect(not banner.visible, "The warning disappears by itself after about 5 seconds")
+	_expect(banner.visible and banner.modulate.a > 0.99, "After 5 seconds it is still fully readable")
+	for i in range(int((warning_seconds - 5.0 + 0.2) / STEP)):
+		main.call("_advance_banner", STEP)
+	_expect(not banner.visible, "Then it fades out and disappears by itself")
 	person.discovered = false
 	person.discover()
 	_expect(not banner.visible, "It is shown only once per attempt")
@@ -359,6 +401,162 @@ func _check_boat_wait_by_level() -> void:
 	sections_done += 1
 
 
+## The notice line in the bottom bar: 5-7 s by length, paused with the game, one line only, and the
+## same rule as before for which notice wins (a less urgent one waits 2.5 s after an urgent one).
+func _check_notice_line() -> void:
+	sections_started += 1
+	_launch()
+	var notice := main.get("_notice") as Label
+	var context := main.get("_context") as Label
+	var aim := "Aim the light with your mouse to find the survivors."
+	_expect(manager.round_active and notice.text == aim, "Level 2 starts with the aiming notice in the bottom bar")
+	var short := "Delivered 1 to the harbor."
+	var long := "Survivor 03 aboard. Oxygen secured. 2/2 seats occupied."
+	var in_range := true
+	for message in [short, aim, long, "You lost a life. Keep going: one more loss ends the game.", "Boat full. Return to the harbor and press E to unload."]:
+		var seconds: float = main.call("reading_seconds", message)
+		in_range = in_range and seconds >= 5.0 and seconds <= 7.0
+	_expect(in_range, "Every gameplay notice stays between 5 and 7 seconds")
+	var short_time: float = main.call("reading_seconds", short)
+	var long_time: float = main.call("reading_seconds", long)
+	_expect(long_time > short_time + 0.5, "A longer notice stays longer (%.1f s against %.1f s)" % [long_time, short_time])
+	manager.notification.emit(short, "success")
+	_step_main(4.8)
+	_expect(notice.text == short and notice.self_modulate == Color("7fe0cc"), "A short notice is still there, in its colour, after 4.8 s (it used to go after 2.5 s)")
+	_step_main(short_time - 4.8 + 0.1)
+	_expect(notice.text == "", "It goes by itself after %.1f s" % short_time)
+	manager.notification.emit(long, "success")
+	_step_main(short_time + 0.2)
+	_expect(notice.text == long, "A longer notice is still there when a short one would be gone")
+	_step_main(long_time - short_time)
+	_expect(notice.text == "", "and goes after %.1f s" % long_time)
+	# Which notice wins is unchanged.
+	var drowned := "Survivor 02 lost. Their oxygen ran out."
+	var spotted := "Survivor spotted · air left 0:40."
+	manager.notification.emit(drowned, "danger")
+	_step_main(1.0)
+	manager.notification.emit(spotted, "info")
+	_expect(notice.text == drowned and notice.self_modulate == Color("fa958a"), "A less urgent notice cannot cover a fresh danger notice")
+	_step_main(1.6)
+	_expect(notice.text == drowned, "The danger notice is still up 2.6 s later")
+	manager.notification.emit(spotted, "info")
+	_expect(notice.text == spotted, "After 2.5 s a newer notice replaces it, as before: one line, never two at once")
+	manager.notification.emit(short, "success")
+	_expect(notice.text == short, "A notice as urgent or more replaces the last one at once")
+	main.call("_toggle_pause")
+	_step_main(10.0)
+	_expect(notice.text == short, "While the game is paused a notice does not run out")
+	main.call("_toggle_pause")
+	await process_frame
+	var bar := (notice.get_parent() as Control).get_global_rect()
+	_expect(bar.encloses(notice.get_global_rect()) and not context.get_global_rect().intersects(notice.get_global_rect()),
+		"The notice line sits inside the bottom bar, clear of the hint above it")
+	manager.notification.emit(drowned, "danger")
+	manager._end_round(RescueGameManager.Result.SURVIVOR_LOST)
+	_step_heart_break()
+	_launch()
+	_expect(manager.round_active and notice.text == aim, "A new round starts with a clean line: the aiming notice shows at once")
+	sections_done += 1
+
+
+## Level 1: someone is seen before the first mouse move, so the warning is up when the progress
+## callout arrives. The two share the spot under the top bar and are never shown together.
+func _check_banner_waits_for_callout() -> void:
+	sections_started += 1
+	_launch()
+	var banner := main.get("_banner") as Panel
+	var callout := main.get("_callout") as Panel
+	manager.survivors[0].discover()
+	var warning := (main.get("_banner_label") as Label).text
+	_expect(banner.visible and not callout.visible, "Level 1: seen before the first mouse move, the warning shows at once")
+	main.call("_advance_banner", 1.0)
+	main.call("_on_first_mouse_move")
+	main.call("_advance_callout", STEP)
+	main.call("_advance_banner", STEP)
+	var queue := main.get("_banner_queue") as Array
+	_expect(callout.visible and not banner.visible and queue.size() == 1 and queue[0] == warning,
+		"The progress callout takes the spot and the warning waits for it")
+	var apart := true
+	var guard := 0
+	while callout.visible and guard < 900:
+		main.call("_advance_callout", STEP)
+		main.call("_advance_banner", STEP)
+		apart = apart and not (callout.visible and banner.visible)
+		guard += 1
+	_expect(apart, "The callout and the warning are never on screen together")
+	_expect(banner.visible and banner.modulate.a > 0.99 and (main.get("_banner_label") as Label).text == warning,
+		"After the callout the warning shows again, fully")
+	var shown := 0.0
+	while banner.visible and shown < 10.0:
+		main.call("_advance_banner", STEP)
+		shown += STEP
+	var expected: float = main.call("reading_seconds", warning)
+	_expect(absf(shown - expected) < 0.1, "and stays its whole %.1f s (%.1f s)" % [expected, shown])
+	sections_done += 1
+
+
+## The LEVEL COMPLETE screen of every level that has one (Level 10 ends in the finale and the
+## campaign summary): what stays, what is gone, and an even stack with no empty line left behind.
+func _check_results_screens() -> void:
+	sections_started += 1
+	for number in range(1, manager.levels.size()):
+		var label := "Level %d" % number
+		manager.load_level(number - 1)
+		_launch()
+		_bring_boat_in()
+		manager.survivors[0].discover() # A banner still running when the level ends.
+		_deliver_everyone()
+		await process_frame
+		await process_frame
+		var heading := _menu_node("ResultHeading") as Label
+		_expect(manager.result == RescueGameManager.Result.VICTORY and heading != null and heading.text == "LEVEL %d COMPLETE" % number,
+			"%s: the results screen says LEVEL %d COMPLETE" % [label, number])
+		var row := _menu_node("StarRow") as StarRow
+		_expect(row != null and manager.level_stars == 3 and row.stars == 3, "%s: three star icons for a perfect rescue" % label)
+		var earned := _menu_node("PointsEarned") as Label
+		var bank := _menu_node("BankLabel") as Label
+		_expect(earned != null and earned.text == "+%d Light Points" % manager.level_points and bank != null and bank.text == "Your Light Points: %d" % manager.points,
+			"%s: the Light Points earned and the balance" % label)
+		var cont := _menu_node("ContinueButton") as Button
+		_expect(_menu_node("ShopButton") != null and _menu_node("LevelsButton") != null and cont != null and cont.text == "CONTINUE TO LEVEL %d" % (number + 1),
+			"%s: SHOP, LEVELS and CONTINUE TO LEVEL %d" % [label, number + 1])
+		var announced := manager.shop_just_opened or not manager.unlocked_items.is_empty()
+		var panel_ok := (_menu_node("UnlockPanel") != null) == announced
+		if number == 2:
+			panel_ok = panel_ok and announced and (_menu_node("UnlockTitle") as Label).text == "SHOP UNLOCKED!"
+		_expect(panel_ok, "%s: the unlock panel shows exactly when something was unlocked%s" % [label, " (SHOP UNLOCKED!)" if number == 2 else ""])
+		var found: Array[String] = []
+		for fragment in REMOVED_RESULT_TEXT:
+			if _menu_contains(fragment):
+				found.append(fragment)
+		_expect(_menu_node("RatingReasons") == null and found.is_empty(),
+			"%s: no star reasons and no survivor count on the screen%s" % [label, "" if found.is_empty() else " (found: %s)" % ", ".join(found)])
+		_expect(manager.delivered_count == manager.survivors_total and manager.lost_count == 0 and not manager.any_critical and manager.economy.best_stars.get(number, 0) == 3,
+			"%s: the counts and the rating behind the stars are still kept" % label)
+		var box := main.get("_menu_box") as VBoxContainer
+		var gap := box.get_theme_constant("separation")
+		var even := true
+		var previous: Control = null
+		for child in box.get_children():
+			var control := child as Control
+			if control == null or not control.visible:
+				continue
+			if previous != null:
+				even = even and is_equal_approx(control.position.y - previous.get_rect().end.y, gap)
+			previous = control
+		var empty := false
+		for text: Label in box.find_children("*", "Label", true, false):
+			empty = empty or text.text.strip_edges() == ""
+		_expect(even and not empty, "%s: everything is stacked %d px apart, with no empty line left" % [label, gap])
+		var pair := bank.position.y - earned.get_rect().end.y
+		_expect(earned.get_parent() == bank.get_parent() and is_equal_approx(pair, 4.0) and earned.get_global_rect().end.y > row.get_global_rect().end.y,
+			"%s: the balance sits right under the points earned (%d px), below the stars" % [label, pair])
+		var menu_panel := box.get_parent().get_parent() as Control
+		_expect(SCREEN.encloses(menu_panel.get_global_rect()), "%s: the results screen fits on screen" % label)
+		_expect(not (main.get("_banner") as Panel).visible, "%s: no gameplay banner is left behind the results" % label)
+	sections_done += 1
+
+
 # --- utilities ------------------------------------------------------------------------------
 
 func _expect(condition: bool, description: String) -> void:
@@ -372,7 +570,7 @@ func _expect(condition: bool, description: String) -> void:
 
 func _finish() -> void:
 	Input.action_release("move_left")
-	_expect(sections_started == sections_done and sections_done >= 7, "Every test section ran to its end (%d of %d)" % [sections_done, sections_started])
+	_expect(sections_started == sections_done and sections_done >= 10, "Every test section ran to its end (%d of %d)" % [sections_done, sections_started])
 	print("HUD SUITE: %d/%d checks passed" % [checks - failures.size(), checks])
 	if is_instance_valid(main):
 		main.queue_free()

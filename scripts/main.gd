@@ -18,9 +18,19 @@ const PROGRESS_POS := Vector2(395, 42)
 const POINTS_POS := Vector2(985, 42)
 const MENU_WIDTH := 660.0
 const SHOP_WIDTH := 900.0
-## Seconds each "new upgrade" moment stays on screen at a level start.
-const SHOWCASE_SECONDS := 3.2
+## Seconds each "new upgrade" moment stays on screen at a level start. The game is paused
+## meanwhile, so it keeps to the short end of the reading range below.
+const SHOWCASE_SECONDS := 5.0
 const PROGRESS_CALLOUT_SECONDS := 6.5
+## Temporary messages (the notice line in the bottom bar, the gold banner) stay up long enough
+## to read: a base plus time per character, from 5 s for a short line to 7 s for a long one.
+const READ_BASE_SECONDS := 4.0
+const READ_CHARS_PER_SECOND := 20.0
+const READ_MIN_SECONDS := 5.0
+const READ_MAX_SECONDS := 7.0
+## A newer but less urgent notice may replace a more urgent one after this long. Notices stay up
+## longer than this, but which message wins is the same as when they lasted only this long.
+const NOTICE_GUARD_SECONDS := 2.5
 const NUMBER_WORDS := ["ZERO", "ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE", "TEN"]
 const TUTORIAL_BODY_HEIGHT := 120.0
 const TUTORIAL_BUTTON_WIDTH := 170.0
@@ -67,6 +77,7 @@ var _shop_feedback: Label
 var _shop_widgets: Dictionary = {}
 var _continue_button: Button
 var _notice_time: float = 0.0
+var _notice_guard: float = 0.0
 var _notice_priority: int = 0
 var _paused: bool = false
 var _tutorial_open: bool = false
@@ -97,7 +108,8 @@ var _banner: Panel
 var _banner_label: Label
 var _banner_time: float = 0.0
 var _sighting_shown: bool = false
-const BANNER_SECONDS := 5.0
+## How long the gold banner fades out at the end of its time (it stays reading_seconds in all).
+const BANNER_FADE_SECONDS := 0.6
 var _banner_queue: Array[String] = []
 var _last_full_bubble: int = -100000
 ## Level 1: the progress bar is explained while the boat is on its way.
@@ -182,6 +194,7 @@ func _process(delta: float) -> void:
 	# Every seat taken: the harbor blinks until the boat is back there.
 	harbor.set_calling(manager.round_active and boat.is_full() and not harbor.contains_point(boat.global_position))
 	if not _paused and manager.round_active:
+		_notice_guard = maxf(_notice_guard - delta, 0.0)
 		_notice_time = maxf(_notice_time - delta, 0.0)
 		if _notice_time == 0.0:
 			_notice.text = ""
@@ -346,11 +359,12 @@ func _on_notification(message: String, tone: String) -> void:
 	var priority := 0 if tone == "info" else 1
 	if tone == "danger":
 		priority = 2
-	if priority < _notice_priority and _notice_time > 0.0:
+	if priority < _notice_priority and _notice_guard > 0.0:
 		return
 	_notice_priority = priority
 	_notice.text = message
-	_notice_time = 2.5
+	_notice_time = reading_seconds(message)
+	_notice_guard = NOTICE_GUARD_SECONDS
 	match tone:
 		"success": _notice.self_modulate = TEAL
 		"warning": _notice.self_modulate = GOLD
@@ -358,10 +372,16 @@ func _on_notification(message: String, tone: String) -> void:
 		_: _notice.self_modulate = MUTED
 
 
+## How long a temporary message stays on screen: longer text, more time (READ_* above).
+static func reading_seconds(text: String) -> float:
+	return clampf(READ_BASE_SECONDS + text.length() / READ_CHARS_PER_SECOND, READ_MIN_SECONDS, READ_MAX_SECONDS)
+
+
 func _on_round_started() -> void:
 	if manager.level.show_mouse_cue:
 		_cue.play(manager.level.boat_waits_for_mouse)
 	_notice_time = 0.0
+	_notice_guard = 0.0
 	_notice_priority = 0
 	_paused = false
 	_tutorial_open = false
@@ -642,6 +662,10 @@ func _show_results() -> void:
 	_cue.stop()
 	_reset_late_arrival()
 	_tour.clear()
+	# The round is over: a gameplay banner still counting down is not left behind the results.
+	_banner_time = 0.0
+	_banner.visible = false
+	_banner_queue.clear()
 	if _heart_break.is_playing():
 		_results_pending = true # The failure screen follows the heart-break.
 		return
@@ -672,13 +696,19 @@ func _show_level_complete() -> void:
 	row.previous_best = manager.level_stars if manager.level_points == 0 else _previous_best_stars()
 	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_menu_box.add_child(row)
-	var reasons := _add_menu_label(_rating_text(), 13, MUTED)
-	reasons.name = "RatingReasons"
-	var earned := _add_menu_label("+%d Light Points" % manager.level_points if manager.level_points > 0 else "No new stars this time, so no new points", 24 if manager.level_points > 0 else 16, GOLD)
+	# The points earned and the new balance read as one pair under the stars.
+	var points := VBoxContainer.new()
+	points.name = "PointsSummary"
+	points.add_theme_constant_override("separation", 4)
+	_menu_box.add_child(points)
+	var earned := _label("+%d Light Points" % manager.level_points if manager.level_points > 0 else "No new stars this time, so no new points", 24 if manager.level_points > 0 else 16, GOLD)
 	earned.name = "PointsEarned"
-	_add_menu_label("%d of %d %s delivered   ·   %d lost" % [manager.delivered_count, manager.survivors_total, "survivor" if manager.survivors_total == 1 else "survivors", manager.lost_count], 15, TEXT)
-	_bank_label = _add_menu_label("", 17, GOLD)
+	earned.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	points.add_child(earned)
+	_bank_label = _label("", 17, GOLD)
 	_bank_label.name = "BankLabel"
+	_bank_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	points.add_child(_bank_label)
 	if manager.shop_just_opened or not manager.unlocked_items.is_empty():
 		_menu_box.add_child(_unlock_panel())
 	_add_next_teaser()
@@ -798,13 +828,6 @@ func _add_next_teaser() -> void:
 	var line := _add_menu_label(next.teaser, 14, MUTED)
 	line.name = "NextTeaser"
 	line.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-
-
-func _rating_text() -> String:
-	var parts: Array[String] = ["Finished: +1 star"]
-	parts.append("Nobody drowned: %s" % ("+1 star" if manager.lost_count == 0 else "missed"))
-	parts.append("Everyone saved before their air turned red: %s" % ("missed" if manager.any_critical else "+1 star"))
-	return "   ·   ".join(parts)
 
 
 ## Every item, always visible. Grey when it cannot be bought (locked, needs its first phase, or too
@@ -1454,7 +1477,7 @@ func _show_banner(text: String, immediate: bool = false) -> void:
 		_banner_queue.append(text)
 		return
 	_banner_label.text = text
-	_banner_time = BANNER_SECONDS
+	_banner_time = reading_seconds(text)
 	_banner.visible = true
 	_banner.modulate.a = 1.0
 
@@ -1466,7 +1489,7 @@ func _advance_banner(delta: float) -> void:
 		return
 	if not _paused and not _heart_freeze:
 		_banner_time = maxf(_banner_time - delta, 0.0)
-	_banner.modulate.a = clampf(_banner_time / 0.6, 0.0, 1.0)
+	_banner.modulate.a = clampf(_banner_time / BANNER_FADE_SECONDS, 0.0, 1.0)
 	_banner.visible = _banner_time > 0.0
 
 
@@ -1512,6 +1535,13 @@ func _build_callout() -> void:
 
 
 func _start_progress_callout() -> void:
+	# The callout and the banner share the spot under the top bar. A banner already up (someone was
+	# seen before the first mouse move) goes back to the front of the queue and shows again, in
+	# full, once the callout is done, like a banner that arrives during the callout.
+	if _banner_time > 0.0:
+		_banner_queue.push_front(_banner_label.text)
+		_banner_time = 0.0
+		_banner.visible = false
 	_callout_time = PROGRESS_CALLOUT_SECONDS
 	_callout.visible = true
 	_callout.modulate.a = 1.0
@@ -1893,6 +1923,11 @@ func _advance_title_card(delta: float) -> void:
 		return
 	if _intro_active:
 		_title_card.modulate.a = 1.0
+		return
+	if _showcase_active:
+		# A new-upgrade moment uses the same spot after GO: the card waits, hidden, until it is
+		# over, then holds and fades as usual once play starts. The two never overlap.
+		_title_card.modulate.a = 0.0
 		return
 	if not _paused:
 		_title_time += delta

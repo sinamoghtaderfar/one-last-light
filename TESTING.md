@@ -21,22 +21,67 @@ godot --headless --path . --fixed-fps 60 --script res://tests/balance_suite.gd
 
 Each suite prints `NAME SUITE: n/n checks passed` and exits non-zero on any failure. `balance_suite.gd -- 7` plays only Level 7. `tests/tools/plan_report.gd` (route lengths and suggested budgets) and `tests/tools/capture_screens.gd` (renders the expansion's key screens to PNG in a real window: `godot --path . --fixed-fps 60 --script res://tests/tools/capture_screens.gd -- <folder>`) are authoring aids, not tests.
 
+## Readable announcements and a cleaner LEVEL COMPLETE screen
+
+Two UI changes on `feature/shop-first-visit-tour`. Gameplay, scoring, stars, Light Points and survivor tracking are unchanged; the runtime, tutorial, intro and balance suites pass without modification.
+
+**Announcements stay long enough to read.**
+
+| Announcement | Before | Now |
+| --- | --- | --- |
+| Notice line in the bottom bar (pickups, deliveries, losses, "Aim the light…") | 2.5 s | 5–7 s by length: 4 s + 1 s per 20 characters (`reading_seconds` in `main.gd`) |
+| Gold banner (first-sighting warning, Oxygen Boost, last signal) | 5 s | the same rule, about 6–6.4 s for today's texts; the 0.6 s fade-out is kept |
+| New-upgrade moment at a level start (the game is paused) | 3.2 s | 5 s |
+| "… UNLOCKED!" / "… READY!" stamp on a bought shop card | 1.9 s | 5 s |
+| SHOP UNLOCKED! and NEW IN THE SHOP panels on the results | stay until the screen is left | unchanged |
+| Title card (Levels 6–10), progress-bar callout (6.5 s), speech bubbles, heart-break, countdown, GO | — | unchanged |
+
+Which notice wins is unchanged: a less urgent notice still cannot replace an urgent one for 2.5 s, and a newer notice replaces the old one on the single line, so they never stack. Notices still freeze while the game is paused. The longer times would have made three overlaps more likely, so each is now prevented: the banner and the Level 1–2 progress callout could both be up when a survivor was lit before the first mouse move (the banner now waits and shows again, in full, after the callout); a banner could still be fading behind the results shade (it now ends with the round, as it already did for the finale); and in Levels 6–10 a new-upgrade moment opened under the level's title card at the bottom of the chart (already so before: only about half a second of the 3.2 s moment was clear). The title card now waits hidden during the moment and holds and fades once play starts.
+
+**LEVEL COMPLETE.** The star reasons ("Finished: +1 star · Nobody drowned: … · Everyone saved before their air turned red: …") and the survivor line ("2 of 2 survivors delivered · 0 lost") are gone from the results of every level (Levels 1–9; Level 10 ends in the finale and the campaign summary, which are unchanged). The heading, the star icons and their animation, the points earned, the balance, SHOP / LEVELS / CONTINUE, the unlock panels and the shop tour are unchanged. The points earned and the balance sit 4 px apart as a pair; everything else keeps the 14 px spacing of the screen, and the panel is back to its 660 px width (the reasons line had stretched it to about 705 px). The GAME LOST screen keeps its counts.
+
+| Suite | Before | Now | What changed (nothing was removed except the check for the removed text) |
+| --- | ---: | ---: | --- |
+| hud | 111 | 231 | The first-sighting banner is still fully readable after 5 s and then goes. New: the notice line (5–7 s by length, a longer notice stays longer, colours kept, the 2.5 s priority rule unchanged, one line, frozen while paused, inside the bottom bar and clear of the hint, reset by a new round); the banner and the callout are never shown together and the banner then gets its whole time; the LEVEL COMPLETE screen of Levels 1–9 (heading, three stars, points and balance, the buttons, the unlock panel exactly when due, none of the removed text, the counts and rating still kept, an even 14 px stack with no empty line, the 4 px pair, fits on screen, no banner left behind). |
+| progression | 253 | 256 | "The results screen says which star was missed and why" became: two star icons, and no star reasons or survivor count. The seat moment is still fully readable at 4 s; the engine moment holds 5 s. |
+| shop tour | 63 | 65 | The stamp is still readable after 2.5 s, stays on its card and lets clicks through, and is gone after about five seconds (was two). |
+| expansion | 115 | 118 | The title card waits hidden during the dinghy moment, then holds and fades. |
+| runtime, tutorial, intro, balance | 76, 79, 127, 728 | same | Not modified. |
+
+Mutation checks for this change, each a one-line break in a throwaway copy of the project, reverted afterwards (all 11 caught):
+
+| Break | Result |
+| --- | --- |
+| Notice back to a flat 2.5 s | hud fails (3) |
+| Urgent notices block less urgent ones for their whole time | hud fails (3) |
+| Banner back to a flat 5 s | hud fails (2) |
+| The callout no longer moves a banner that is already up | hud fails (4) |
+| Banner left running behind the results | hud fails (2) |
+| New-upgrade moment back to 3.2 s | progression fails (2) |
+| Stamp back to 1.9 s | shop tour fails (2; the rest of that section then aborts) |
+| The star reasons line comes back | hud fails (9) |
+| The survivor line comes back | hud fails (9) |
+| The survivor line emptied instead of removed (a gap is left) | hud fails (9) |
+| The title card no longer waits during a new-upgrade moment | expansion fails (2) |
+
+Rendered review (real window, 1152 × 648), before and after: the LEVEL COMPLETE screen of Levels 1–9 in a natural campaign (SHOP UNLOCKED! after Level 2, NEW IN THE SHOP, the teasers before Levels 7 and 10) and a replay of Level 3 with one survivor lost (two stars, "No new stars this time"). After only: the Level 3 banner and a pickup notice 5.5 s after they appeared (both fully shown, nothing overlapping); Level 1's warning before the first mouse move, the callout alone, then the warning again; Level 4's seat moment 4 s in; Level 7's dinghy moment (this is where the title-card overlap was found); the purchase stamp 3 s after buying. The review also caught a banner still fading behind the Level 1 results, which led to ending it with the round.
+
 ## Results (final run)
 
-| Run | Before this work | Now | Time |
-| --- | ---: | ---: | ---: |
-| `--editor --import`, `--quit-after 60` startup | exit 0 | exit 0, no script or resource errors or warnings | — |
-| `runtime_suite.gd` | 76/76 | 76/76 | 1 s |
-| `tutorial_suite.gd` | 79/79 | 79/79 | 1 s |
-| `intro_suite.gd` | 127/127 | 127/127 | <1 s |
-| `hud_suite.gd` | 86/86 | 111/111 | 2 s |
-| `progression_suite.gd` | 150/150 | 253/253 | 10 s |
-| `expansion_suite.gd` (new) | — | 115/115 | 53 s |
-| `shop_tour_suite.gd` (new) | — | 63/63 | 1 s |
-| `balance_suite.gd` | 298/298 | 728/728 | 88 s |
-| **Total** | 816 | **1552** | |
+| Run | Before the campaign work | After the campaign and shop tour | Now | Time |
+| --- | ---: | ---: | ---: | ---: |
+| `--editor --import`, `--quit-after 60` startup | exit 0 | exit 0 | exit 0, no script or resource errors or warnings | — |
+| `runtime_suite.gd` | 76/76 | 76/76 | 76/76 | 1 s |
+| `tutorial_suite.gd` | 79/79 | 79/79 | 79/79 | 1 s |
+| `intro_suite.gd` | 127/127 | 127/127 | 127/127 | 1 s |
+| `hud_suite.gd` | 86/86 | 111/111 | 231/231 | 4 s |
+| `progression_suite.gd` | 150/150 | 253/253 | 256/256 | 8 s |
+| `expansion_suite.gd` | — | 115/115 | 118/118 | 47 s |
+| `shop_tour_suite.gd` | — | 63/63 | 65/65 | 1 s |
+| `balance_suite.gd` | 298/298 | 728/728 | 728/728 | 77 s |
+| **Total** | 816 | 1552 | **1677** | |
 
-The "before" column was measured on `origin/main` at the start of this work. (The previous TESTING.md listed older counts from an earlier branch; they no longer matched the code.) Runtime and intro needed no changes, so their behaviour for Levels 1–5 is untouched. The suites run headless. The older suites press buttons by emitting `pressed`; the shop tour suite also pushes real mouse clicks and key actions through the viewport (see below). This run was made after the shop tour work: the counts are the same as before it except progression (+1), expansion (+1) and the new shop tour suite.
+The "before" column was measured on `origin/main` at the start of this work. (The previous TESTING.md listed older counts from an earlier branch; they no longer matched the code.) Runtime and intro needed no changes, so their behaviour for Levels 1–5 is untouched. The suites run headless. The older suites press buttons by emitting `pressed`; the shop tour suite also pushes real mouse clicks and key actions through the viewport (see below). The middle column was run after the shop tour work (the counts are the same as before it except progression (+1), expansion (+1) and the new shop tour suite). "Now" is the final run after the announcement-timing and LEVEL COMPLETE change described next; its middle column was re-measured on an untouched copy of the branch at the start of that change (1552/1552).
 
 ### What changed in the existing suites (nothing was deleted or weakened)
 
@@ -48,7 +93,7 @@ The "before" column was measured on `origin/main` at the start of this work. (Th
 | progression, expansion (shop tour) | The first shop visit now opens with the guided tour. Progression checks the new SHOP UNLOCKED! line ("Extra Seat available — 300 LP" instead of "Extra Seat (300)"), that the first visit starts the tour (+1), and presses SKIP before BACK. Expansion checks that a first visit from the map starts the tour (+1) and goes through NEXT and GOT IT before buying there. Every earlier check is still there. |
 | balance | Ten levels, upgrade states reachable under the new unlock schedule (Extra Seat from 3, engine from 4, Turbo, Third Seat, dinghy), the last signal, dinghy-assisted runs, and the priority check (below). The planner keeps its exhaustive search for up to six survivors (Levels 1–6, identical results); with seven or eight it uses a local search from "least air first" and "nearest first". |
 
-### Expansion suite (`tests/expansion_suite.gd`, 114 checks)
+### Expansion suite (`tests/expansion_suite.gd`, 118 checks)
 
 | Area | What it checks |
 | --- | --- |
@@ -93,7 +138,7 @@ Numbers vary by about ±2 s between runs (frame timing of the steering bot). The
 
 **Priority decisions.** For every no-upgrade run of Levels 6–10 the suite also replays the Levels 1–5 habit, "nearest first, one per trip". It must cost a star (someone picked up in the red, or drowned) in at least 2 of the 5 layouts. Result: Level 6 2/5 (the gentle introduction to the new air order), Level 7 5/5, Level 8 5/5, Level 9 5/5, Level 10 4/5. In many layouts nearest-first would let someone drown outright (the worst pickup arrives after their air ran out), while the best order leaves about 65% in the planner's model.
 
-### Shop tour suite (`tests/shop_tour_suite.gd`, 63 checks)
+### Shop tour suite (`tests/shop_tour_suite.gd`, 65 checks)
 
 Clicks are real `InputEventMouseButton` press/release pairs pushed through the viewport at each button's centre, so the overlay has to block them the way it blocks a player; Enter and Esc are pushed as `ui_accept` / `ui_cancel` actions. The suite counts its own sections, so a script error that aborts one shows up as a failure instead of silently skipping the rest of its checks.
 
@@ -102,7 +147,7 @@ Clicks are real `InputEventMouseButton` press/release pairs pushed through the v
 | SHOP UNLOCKED! | After the first win of Level 2: the title, "Upgrade your boat with Light Points!", "Extra Seat available — 300 LP"; exactly three labels, the longest 36 characters; the old sentences are gone; SHOP, LEVELS and CONTINUE TO LEVEL 3 are there and SHOP is focused; the panel starts invisible, is part-way in at 0.2 s and fully in by 0.87 s; the results screen fits on 1152 × 648; inside the panel nothing overlaps or spills out; the panel does not overlap the buttons. |
 | Step 1 | The first visit (from the results screen) starts the tour and marks it seen; the overlay dims and blocks (`MOUSE_FILTER_STOP`); the spotlight is on the balance and hugs it (194 px wide); "These are your Light Points!" with NEXT, SKIP and "1 / 2"; the tooltip fades in, stays on screen and does not cover its target; real clicks on BUY and BACK, and their `pressed` signals, do nothing; shop buttons are out of the focus chain and NEXT has the focus. |
 | Step 2 | A real click on NEXT moves the spotlight to the Extra Seat, gliding (not jumping) and settling around the card; "Buy an extra seat to rescue two people at once!" with GOT IT and "2 / 2"; no note with 400 points; the tooltip is on screen and beside the card; BUY still cannot be clicked through. |
-| Step 3 and buying | A real click on GOT IT removes the overlay and the tooltip (faded out within 20 frames); the highlight stays on the Extra Seat; BUY has the focus and BACK is reachable; a real click on BUY buys it (300 LP, two seats) and ends the tour; "EXTRA SEAT UNLOCKED!" pops in on screen and is gone after about two seconds; the usual purchase line is shown; BACK returns to the results; reopening shows no tour and focuses BACK. |
+| Step 3 and buying | A real click on GOT IT removes the overlay and the tooltip (faded out within 20 frames); the highlight stays on the Extra Seat; BUY has the focus and BACK is reachable; a real click on BUY buys it (300 LP, two seats) and ends the tour; "EXTRA SEAT UNLOCKED!" pops in on screen, is still fully readable after 2.5 s, stays on the bought card, lets clicks through and is gone after about five seconds; the usual purchase line is shown; BACK returns to the results; reopening shows no tour and focuses BACK. |
 | Skip, keys, leaving | SKIP ends the tour at once without the highlight step, the shop then works and the tour does not come back; Enter presses NEXT (never a shop button); Esc skips and stays in the shop; Esc afterwards does nothing; BACK in step 3 leaves without buying, the tour does not return, and Level 3 can be played without the upgrade. |
 | Map, points, replay, restart | A first visit from the map starts the tour; with 100 points step 2 adds "It costs 300 LP. Win more stars to earn the rest.", BUY stays grey and BACK gets the focus; a replay of Level 2 announces nothing and shows no tour; RESTART CAMPAIGN clears `shop_tour_seen` and the next first visit shows the tour again. |
 
@@ -164,5 +209,6 @@ Captured with `tests/tools/capture_screens.gd` and inspected: the level map at t
 2. Whether the "least air first" rule of Levels 6–10 is understood without explanation (the Level 7 title card says it; nothing else does).
 3. The Rescue Dinghy: is "click a lit survivor inside the orange ring" discoverable from the upgrade moment and the hover hint? Is it worth 600 points?
 4. The shop announcement after Level 2, the first-visit shop tour and the NEW IN THE SHOP panels: noticed and understood without reading? Is the tour short enough, and is SKIP easy to find for players who do not want it?
+7. Announcement times (5–7 s, by length) come from a reading-speed estimate: do players read the notices and banners comfortably, and does the five-second new-upgrade pause feel too long when several upgrades were bought at once?
 5. The Level 10 last signal and the dawn finale: does it land emotionally, and is the five-second finale the right length?
 6. A Windows desktop session on a real GPU, and a full Web playthrough in Chrome, Firefox and Safari.
