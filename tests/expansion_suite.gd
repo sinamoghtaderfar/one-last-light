@@ -549,7 +549,19 @@ func _check_presentation() -> void:
 		main.call("_advance_intro", DT)
 		guard += 1
 	_expect(main.get("_showcase_active") == true and (main.get("_showcase_title") as Label).text == "RESCUE DINGHY READY!", "The dinghy gets its own upgrade moment")
+	var title_card := main.get("_title_card") as Panel
+	var moment_hidden := true
+	for step in range(int(4.0 / DT)): # Through the moment, with the title card that came with GO.
+		main.call("_advance_showcase", DT)
+		main.call("_advance_title_card", DT)
+		moment_hidden = moment_hidden and title_card.modulate.a == 0.0
+	_expect(main.get("_showcase_active") == true and moment_hidden and title_card.visible,
+		"While the upgrade moment is up, the level's title card waits hidden (the two share the bottom of the chart)")
 	main.call("_end_showcase", true)
+	main.call("_advance_title_card", 0.5)
+	_expect(title_card.visible and title_card.modulate.a > 0.75, "When play starts, the title card holds as usual")
+	main.call("_advance_title_card", 3.0)
+	_expect(not title_card.visible, "and then fades away")
 
 
 func _check_map_and_finale() -> void:

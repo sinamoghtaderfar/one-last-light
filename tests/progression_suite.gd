@@ -248,8 +248,10 @@ func _check_ratings_and_points() -> void:
 	_deliver_everyone()
 	_expect(manager.level_stars == 2 and not manager.any_critical and manager.level_points == 50 and manager.points == 300,
 		"One drowned but everyone saved was still out of the red: 2 stars, paying the difference (+50)")
-	_expect(_menu_contains("Nobody drowned: missed") and _menu_contains("Everyone saved before their air turned red: +1 star"),
-		"The results screen says which star was missed and why")
+	var two := _menu_node("StarRow") as StarRow
+	_expect(two != null and two.stars == 2 and manager.lost_count == 1, "The results screen shows the two stars (one survivor lost)")
+	_expect(_menu_node("RatingReasons") == null and not _menu_contains("Nobody drowned") and not _menu_contains("air turned red") and not _menu_contains("delivered") and not _menu_contains("1 lost"),
+		"It lists no star reasons and no survivor count; the stars say it")
 	# Nobody drowns but one is picked up in the red: also two stars, nothing new to pay.
 	main.call("_begin_level_intro")
 	await _start()
@@ -420,14 +422,19 @@ func _check_showcase() -> void:
 		"First the new seat: a popup and the new seat dot glows")
 	main.call("_advance_showcase", 1.0)
 	_expect(not boat.showcase_exhaust, "(the seat moment has no exhaust)")
-	main.call("_advance_showcase", HUD_STEP_REST)
-	main.call("_advance_showcase", 1.2)
+	main.call("_advance_showcase", 3.0)
+	_expect((main.get("_showcase_title") as Label).text == "GREAT! YOU ADDED A SEAT" and panel.modulate.a > 0.99,
+		"Four seconds in, the seat moment is still fully readable (it used to end after 3.2 s)")
+	main.call("_advance_showcase", SHOWCASE_SECONDS - 4.0)
 	var camera := main.get("_camera") as Camera2D
 	_expect((main.get("_showcase_title") as Label).text == "ENGINE UPGRADED!" and boat.showcase_exhaust and boat.process_mode == Node.PROCESS_MODE_ALWAYS,
 		"Then the engine: exhaust at the stern and a popup")
 	main.call("_advance_showcase", 1.0)
 	_expect(camera.zoom.x > 1.5 and camera.position.distance_to(boat.global_position) < 40.0, "The camera glides in on the boat")
-	main.call("_advance_showcase", 2.5)
+	main.call("_advance_showcase", SHOWCASE_SECONDS - 1.0 - 0.1)
+	_expect(main.get("_showcase_active") == true and (main.get("_showcase_title") as Label).text == "ENGINE UPGRADED!" and paused,
+		"The engine moment also holds for its %.0f seconds" % SHOWCASE_SECONDS)
+	main.call("_advance_showcase", 0.2)
 	_expect(main.get("_showcase_active") == false and not paused and not panel.visible, "Afterwards the game runs again")
 	_expect(is_equal_approx(camera.zoom.x, 1.0) and camera.position == Vector2(576, 324) and not boat.showcase_exhaust and seats.highlight_seat == -1,
 		"The camera, the boat and the seat dots are back to normal")
@@ -437,7 +444,8 @@ func _check_showcase() -> void:
 	_expect(main.get("_showcase_active") == false, "A replay does not show them again")
 
 
-const HUD_STEP_REST := 1.0
+## How long each new-upgrade moment holds (main.gd SHOWCASE_SECONDS): long enough to read.
+const SHOWCASE_SECONDS := 5.0
 
 
 func _check_seats_and_callout() -> void:
