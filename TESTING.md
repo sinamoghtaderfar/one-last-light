@@ -66,6 +66,67 @@ Mutation checks for this change, each a one-line break in a throwaway copy of th
 
 Rendered review (real window, 1152 × 648), before and after: the LEVEL COMPLETE screen of Levels 1–9 in a natural campaign (SHOP UNLOCKED! after Level 2, NEW IN THE SHOP, the teasers before Levels 7 and 10) and a replay of Level 3 with one survivor lost (two stars, "No new stars this time"). After only: the Level 3 banner and a pickup notice 5.5 s after they appeared (both fully shown, nothing overlapping); Level 1's warning before the first mouse move, the callout alone, then the warning again; Level 4's seat moment 4 s in; Level 7's dinghy moment (this is where the title-card overlap was found); the purchase stamp 3 s after buying. The review also caught a banner still fading behind the Level 1 results, which led to ending it with the round.
 
+## At least 5 seconds for each Level 1 movement hint
+
+Level 1's two movement hints, "MOVE YOUR MOUSE" (above the lighthouse) and "MOVE YOUR BOAT" (the spotlight panel over the boat), now stay at least 5 seconds from the moment each one appears, however quickly the player acts. Nothing else changed: no other notice, the E prompts or the shop tour.
+
+| | Before | Now |
+| --- | --- | --- |
+| Player acts within 5 s | the hint fades out at once | the action counts at once for the game and is remembered by the hint, which stays until it has been up 5 s and then fades by itself; the action never has to be repeated |
+| Player acts after 5 s | the hint fades out at once | the same |
+| Player does nothing | the hint waits | the same |
+| Aiming and steering | immediate | immediate: the first mouse move still starts the boat's 5 s wait at once, and the first key still steers the boat |
+| Paused | — | the 5 s stop with the game (the cue is under the pausable world, and the panel counts only while the tour is live) |
+| Retry | — | both hints and their 5 s start afresh |
+
+The fade-ins, fade-outs, looks, order and the boat's arrival time are unchanged. One position changed: an early mouse move now keeps "MOVE YOUR MOUSE" on screen together with the Level 1 progress callout, and in a real window the callout covered the top 4 px of the cue. The cue now sits 8 px lower (`anchor_offset` −118 → −110), 4 px under the callout and clear of the lighthouse island's halo.
+
+`hud` grew from 231 to 261 checks. One check in the existing Level 1 tour changed, because it pressed a key 2.6 s after the panel appeared and expected it to vanish at once. It now waits past 5 s, first checks that the panel is still there, and then expects the key to dismiss it at once. Two new sections:
+
+- **MOVE YOUR MOUSE** (a real mouse motion pushed through the viewport, 0.4 s after the cue appears):
+  - The boat's wait starts at once and the cue stays: fully shown at 4.9 s, fading from 5 s and gone by 5.7 s, with no second move.
+  - The callout sits above it without touching it.
+  - The lighthouse turns towards the pointer at its full 6 rad/s while the cue is up.
+  - The cue's time does not run during 30 paused frames.
+  - After a retry the cue starts from the beginning and waits for the mouse past 5 s, and a move then dismisses it at once.
+- **MOVE YOUR BOAT** (real A, Right-arrow and Up-arrow key events):
+  - The A key straight away moves the boat during real physics frames, while the panel stays and remembers it: still there at 4.85 s, gone just after 5 s without another key.
+  - The panel's time does not run while paused.
+  - A retry resets it. An immediate Right arrow steers and is remembered in the same way.
+  - With no key for 5.5 s the panel still waits, and an Up arrow then dismisses it at once.
+
+Mutation checks, each a one-line break in a throwaway copy of the project with the hud suite run against it (all 15 caught):
+
+| Break | Result |
+| --- | --- |
+| The cue fades at once on an early mouse move (the old behaviour) | hud fails (2) |
+| The cue without its minimum | hud fails (2) |
+| The cue's minimum 3 s instead of 5 | hud fails (2) |
+| The cue keeps running while paused | hud fails (3) |
+| A retry keeps the cue's time | hud fails (3) |
+| Mouse moves ignored while the cue is up (the boat would wait for the hint) | hud fails (8) |
+| Aiming switched off while the cue is up | hud fails (1) |
+| The panel goes at once on an early key (the old behaviour) | hud fails (5) |
+| The panel forgets the early key (never goes by itself) | hud fails (3) |
+| The panel's minimum 3 s instead of 5 | hud fails (2) |
+| The panel's minimum counted while paused | hud fails (2) |
+| A retry keeps the panel's time | hud fails (1) |
+| Steering frozen while the panel is up | hud fails (1) |
+| The cue back at its old spot, under the callout's edge | hud fails (1) |
+| The cue pushed onto the lighthouse island | hud fails (1) |
+
+Real window, 1152 × 648, with the game running normally:
+- **MOVE YOUR MOUSE**, mouse moved 0.3 s after the cue appeared:
+  - The boat's wait started at once.
+  - The cue was fully shown at 2.0 s and 4.6 s next to the callout, without touching it.
+  - It was half faded at 5.4 s and then gone.
+- **MOVE YOUR BOAT**, A held for 0.6 s from 0.3 s after the panel appeared:
+  - The boat moved 44 px while the panel stayed.
+  - The panel was fully shown at 2.0 s and 4.7 s, with no E prompt yet.
+  - It was fading at 5.0 s and gone 1 s later, leaving the E prompts to follow as before.
+
+A remaining overlap (not changed, because it involves the gold banner): when the survivor is lit while the progress callout is up, which is usual, the first-sighting warning waits for the callout. It then shows about 6.5 s after the first mouse move, and the boat arrives about 8 s after it. MOVE YOUR BOAT and the warning are therefore on screen together, and the panel covers the right end of the warning's frame, though not its text. Before, this happened only when a player took a while to steer. Now that the panel stays 5 s, it happens on every such run, for about 5 s.
+
 ## Results (final run)
 
 | Run | Before the campaign work | After the campaign and shop tour | Now | Time |
@@ -74,14 +135,14 @@ Rendered review (real window, 1152 × 648), before and after: the LEVEL COMPLETE
 | `runtime_suite.gd` | 76/76 | 76/76 | 76/76 | 1 s |
 | `tutorial_suite.gd` | 79/79 | 79/79 | 79/79 | 1 s |
 | `intro_suite.gd` | 127/127 | 127/127 | 127/127 | 1 s |
-| `hud_suite.gd` | 86/86 | 111/111 | 231/231 | 4 s |
+| `hud_suite.gd` | 86/86 | 111/111 | 261/261 | 4 s |
 | `progression_suite.gd` | 150/150 | 253/253 | 256/256 | 8 s |
 | `expansion_suite.gd` | — | 115/115 | 118/118 | 47 s |
 | `shop_tour_suite.gd` | — | 63/63 | 65/65 | 1 s |
 | `balance_suite.gd` | 298/298 | 728/728 | 728/728 | 77 s |
-| **Total** | 816 | 1552 | **1677** | |
+| **Total** | 816 | 1552 | **1710** | |
 
-The "before" column was measured on `origin/main` at the start of this work. (The previous TESTING.md listed older counts from an earlier branch; they no longer matched the code.) Runtime and intro needed no changes, so their behaviour for Levels 1–5 is untouched. The suites run headless. The older suites press buttons by emitting `pressed`; the shop tour suite also pushes real mouse clicks and key actions through the viewport (see below). The middle column was run after the shop tour work (the counts are the same as before it except progression (+1), expansion (+1) and the new shop tour suite). "Now" is the final run after the announcement-timing and LEVEL COMPLETE change described next; its middle column was re-measured on an untouched copy of the branch at the start of that change (1552/1552).
+The "before" column was measured on `origin/main` at the start of this work. (The previous TESTING.md listed older counts from an earlier branch; they no longer matched the code.) Runtime and intro needed no changes, so their behaviour for Levels 1–5 is untouched. The suites run headless. The older suites press buttons by emitting `pressed`; the shop tour suite also pushes real mouse clicks and key actions through the viewport (see below). The middle column was run after the shop tour work (the counts are the same as before it except progression (+1), expansion (+1) and the new shop tour suite). "Now" is the final run after the announcement-timing and LEVEL COMPLETE change and the 5-second movement hints described above (1677/1677 after the first, 1710/1710 after the second, hud being the only suite that changed); its middle column was re-measured on an untouched copy of the branch at the start of the first change (1552/1552).
 
 ### What changed in the existing suites (nothing was deleted or weakened)
 

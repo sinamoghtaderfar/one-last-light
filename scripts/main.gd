@@ -1500,7 +1500,7 @@ func _advance_tour(delta: float) -> void:
 	if not live:
 		return
 	if _tour.move_showing and boat.controls_enabled and Input.get_vector("move_left", "move_right", "move_up", "move_down") != Vector2.ZERO:
-		_tour.dismiss_move_hint()
+		_tour.dismiss_move_hint() # The boat already steers; the hint goes once it has been up 5 s.
 	var prompt := ""
 	if boat.controls_enabled and not _tour.move_showing:
 		if harbor.contains_point(boat.global_position) and not boat.passengers.is_empty():
@@ -1744,7 +1744,7 @@ func _reset_late_arrival() -> void:
 
 func _on_first_mouse_move() -> void:
 	_awaiting_mouse = false
-	_cue.dismiss()
+	_cue.dismiss() # Remembered: the hint itself stays until it has been up its minimum time.
 	if manager.level.show_progress_callout:
 		_start_progress_callout()
 	_boat_delay = manager.level.boat_delay_after_mouse
