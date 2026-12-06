@@ -1602,6 +1602,7 @@ func _on_boost_applied(seconds: float) -> void:
 
 func _advance_boost_button(delta: float) -> void:
 	_boost_button.visible = manager.boost_armed and manager.round_active
+	_boost_button.set_usable(manager.active_count() > 0) # Greyed out while nobody is in the water.
 	if _boost_button.visible and not _paused:
 		_boost_button.advance(delta)
 

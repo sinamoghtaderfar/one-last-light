@@ -475,9 +475,17 @@ func rate_attempt() -> int:
 	return rating
 
 
-## Uses the armed Oxygen Boost: +15 s for every survivor still in the water. Once per campaign.
+## The Oxygen Boost can be used right now: a running level, the boost brought along and still owned,
+## and someone alive in the water to give the air to. Survivors aboard, home or lost do not count,
+## and neither does a last signal that has not gone up yet.
+func can_use_boost() -> bool:
+	return round_active and boost_armed and economy.has_boost and active_count() > 0
+
+
+## Uses the armed Oxygen Boost: +15 s for every survivor still in the water. Once per campaign. With
+## nobody in the water it does nothing and the boost is kept for later.
 func activate_boost() -> bool:
-	if not round_active or not boost_armed or not economy.use_boost():
+	if not can_use_boost() or not economy.use_boost():
 		return false
 	boost_armed = false
 	for survivor in survivors:

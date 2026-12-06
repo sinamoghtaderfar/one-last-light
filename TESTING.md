@@ -127,6 +127,70 @@ Real window, 1152 × 648, with the game running normally:
 
 A remaining overlap (not changed, because it involves the gold banner): when the survivor is lit while the progress callout is up, which is usual, the first-sighting warning waits for the callout. It then shows about 6.5 s after the first mouse move, and the boat arrives about 8 s after it. MOVE YOUR BOAT and the warning are therefore on screen together, and the panel covers the right end of the warning's frame, though not its text. Before, this happened only when a player took a while to steer. Now that the panel stays 5 s, it happens on every such run, for about 5 s.
 
+## Oxygen Boost: kept until it is used
+
+I checked whether an Oxygen Boost that has been bought but never clicked survives everything except its own click. It already did, so this check changed no game code, only tests and docs. One gap was closed afterwards: the boost could be clicked, and used up, while nobody was in the water (see "Not wasted when nobody is in the water" below). How it works now:
+
+- **The charge** is campaign state in `rescue_economy.gd`. Buying sets `owned["boost"]`, and `has_boost` is true while `boost_used` is false. Only `use_boost()` sets `boost_used`.
+- **Using it.** `use_boost()` has one caller: `activate_boost()` in `game_manager.gd`. That refuses (and uses nothing) outside a running round, when the boost was not brought into the level, when there is no charge, or when nobody is alive in the water (`can_use_boost()`). Otherwise it adds 15 s once to every survivor still in the water and clears `boost_armed`. The button in `main.gd` also ignores clicks while the game is paused, during the heart-break and during a new-upgrade moment.
+- **Bringing it along.** `boost_armed` only means the boost was brought into this attempt (YES to "Take the Oxygen Boost into this level?"). `load_level()` clears it, so every new level start offers the boost again (`_select_level`, `_continue_campaign`). `prepare_round()` keeps it, so RETRY keeps the YES or NO of that level.
+- **Resets.** Nothing else touches the charge. `reset_campaign()` clears it at startup and on RESTART CAMPAIGN, and nothing is saved to disk.
+- **The shop** keeps its price (400), unlock (Level 5) and "once per campaign" rule. A bought boost shows as Owned and is not sold again.
+
+`progression` grew from 256 to 293 checks: five new sections, one per scenario.
+
+| Scenario | What the new checks show |
+| --- | --- |
+| Not used, next level | Bought after Level 4 and brought into Level 5 without a click: still owned after the win. Offered again before Levels 6, 7 and 8 (YES shows the button, NO keeps it). Still exactly one purchase. |
+| Lost or retried | Level 5 lost with the boost unclicked: still owned. RETRY brings it along again with its button. Leaving through the pause menu for the map keeps it, and Level 5 from the map offers it again. Saved with NO, lost and retried: still owned and still saved for that attempt. |
+| Used once | A double click gives everyone in the water +15 s once. The boost is used up and its button gone. A further activation, a retry and the next level have nothing left, and the shop does not sell a second one. |
+| Shop and map | Bought in the shop from LEVEL COMPLETE, then back to the results, the map, the shop and the map again: still the one boost, shown as Owned, no refund and no second charge. It is offered when replaying Level 3 and when playing Level 5 from the map, and works there. |
+| No charge | With no boost there is no button, and a stray press changes nobody's air, even with the "brought along" flag forced on. With a boost, a click during the countdown, while paused or after the level has ended uses nothing. |
+
+Mutation checks, each a break in a throwaway copy of the project with the progression suite run against it (all 11 caught):
+
+| Break | Result |
+| --- | --- |
+| Loading a level uses up an owned boost | progression fails (27) |
+| Winning a level uses up a boost that was brought along | progression fails (13) |
+| Losing a level uses up the boost | progression fails (6) |
+| RETRY uses up the boost | progression fails (4) |
+| Leaving a level for the map uses up the boost | progression fails (9) |
+| Leaving the shop uses up the boost | progression fails (7) |
+| A free boost at every level start | progression fails (22) |
+| A double click applies the boost twice | progression fails (8) |
+| Activation works without a charge | progression fails (1) |
+| A click while paused uses the boost | progression fails (2) |
+| Activation outside a running level | progression fails (3) |
+
+### Not wasted when nobody is in the water
+
+Before this change, a click on the boost when nobody was alive in the water used it up and helped no one. That could happen when everyone left was aboard or home, or in Level 10 before the last signal goes up.
+
+- **The rule.** `can_use_boost()` in `game_manager.gd` now also needs someone in the water (`active_count() > 0`: survivors aboard, home, lost, or a last signal that has not gone up do not count). With nobody there, `activate_boost()` does nothing and the boost stays owned, brought along and usable later, in this level or the next.
+- **The button.** `boost_button.gd` greys out and fades while nobody is in the water (`set_usable`, set every frame from `main.gd`), shows a pointer instead of a hand, explains itself in its tooltip, and ignores clicks. It lights up again as soon as someone is in the water, for example when Level 10's last signal goes up.
+- **Unchanged:** the effect (+15 s once for everyone in the water), the price, the unlock and the persistence.
+
+`progression` grew from 293 to 313 checks, all with real mouse clicks pushed through the viewport onto the button:
+
+| Scenario | What the new checks show |
+| --- | --- |
+| Level 5, nobody in the water | With people in the water the button is lit. With everyone delivered except one who is aboard, it stays in place but greyed out. A click, a click that got through and a direct activation all do nothing and keep the boost. After the win it is offered before Level 6, where a click gives everyone in the water +15 s and uses it up once. |
+| Level 10, before the last signal | With one survivor still in the water and the last signal not yet up, the button is lit, and a click gives that survivor +15 s and the signal nothing. In a second run, with everyone else aboard or home before the signal goes up, it is greyed out and a click keeps the boost. When the signal goes up it lights again, and a click gives the last survivor +15 s (not the one aboard). |
+
+Mutation checks (all 6 caught):
+
+| Break | Result |
+| --- | --- |
+| The boost fires with nobody in the water (the old behaviour) | progression fails (7) |
+| Survivors aboard count as in the water | progression fails (7) |
+| A last signal not yet up counts as in the water | progression fails (3) |
+| The button never greys out | progression fails (2) |
+| The button does not light up again when someone is back in the water | progression fails (4) |
+| Greyed out looks the same as lit | progression fails (1) |
+
+Real window, Level 5 with the boost brought along: the button is lit while six survivors are in the water. With five delivered and the sixth aboard, it is greyed and faded in the same spot, at the lower left of the sea.
+
 ## Results (final run)
 
 | Run | Before the campaign work | After the campaign and shop tour | Now | Time |
@@ -136,13 +200,13 @@ A remaining overlap (not changed, because it involves the gold banner): when the
 | `tutorial_suite.gd` | 79/79 | 79/79 | 79/79 | 1 s |
 | `intro_suite.gd` | 127/127 | 127/127 | 127/127 | 1 s |
 | `hud_suite.gd` | 86/86 | 111/111 | 261/261 | 4 s |
-| `progression_suite.gd` | 150/150 | 253/253 | 256/256 | 8 s |
+| `progression_suite.gd` | 150/150 | 253/253 | 313/313 | 15 s |
 | `expansion_suite.gd` | — | 115/115 | 118/118 | 47 s |
 | `shop_tour_suite.gd` | — | 63/63 | 65/65 | 1 s |
 | `balance_suite.gd` | 298/298 | 728/728 | 728/728 | 77 s |
-| **Total** | 816 | 1552 | **1710** | |
+| **Total** | 816 | 1552 | **1767** | |
 
-The "before" column was measured on `origin/main` at the start of this work. (The previous TESTING.md listed older counts from an earlier branch; they no longer matched the code.) Runtime and intro needed no changes, so their behaviour for Levels 1–5 is untouched. The suites run headless. The older suites press buttons by emitting `pressed`; the shop tour suite also pushes real mouse clicks and key actions through the viewport (see below). The middle column was run after the shop tour work (the counts are the same as before it except progression (+1), expansion (+1) and the new shop tour suite). "Now" is the final run after the announcement-timing and LEVEL COMPLETE change and the 5-second movement hints described above (1677/1677 after the first, 1710/1710 after the second, hud being the only suite that changed); its middle column was re-measured on an untouched copy of the branch at the start of the first change (1552/1552).
+The "before" column was measured on `origin/main` at the start of this work. (The previous TESTING.md listed older counts from an earlier branch; they no longer matched the code.) Runtime and intro needed no changes, so their behaviour for Levels 1–5 is untouched. The suites run headless. The older suites press buttons by emitting `pressed`; the shop tour suite also pushes real mouse clicks and key actions through the viewport (see below). The middle column was run after the shop tour work (the counts are the same as before it except progression (+1), expansion (+1) and the new shop tour suite). "Now" is the final run after the announcement-timing and LEVEL COMPLETE change and the 5-second movement hints and the Oxygen Boost checks described above (1677/1677 after the first, 1710/1710 after the second, in which only hud changed, and 1747/1747 after the Oxygen Boost tests and 1767/1767 after the nobody-in-the-water fix, in both of which only progression changed); its middle column was re-measured on an untouched copy of the branch at the start of the first change (1552/1552).
 
 ### What changed in the existing suites (nothing was deleted or weakened)
 
