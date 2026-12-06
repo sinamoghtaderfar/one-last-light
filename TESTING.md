@@ -279,7 +279,7 @@ Branch `feature/tiered-shop-upgrades`, based on `origin/main` at `46bf801` (incl
 - RESTART CAMPAIGN clears every tier, the used boost and the purchase list.
 - Old item ids are not for sale. `RescueEconomy.restore()` turns them into tiers (there is no save file, so it is only a compatibility path).
 
-**Real-window review** (1152 × 648; HiDPI captures at 2371 × 1334), a natural campaign from a fresh start by a throwaway script. Points were added by hand only where a state needed more than the campaign had earned. Inspected:
+**Real-window review** (1152 × 648; HiDPI captures at 2371 × 1334), a natural campaign from a fresh start by a throwaway script. Points were added by hand only where a state needed more than the campaign had earned. Captured (56 pictures):
 - **Fresh start and Levels 1–2.** The fresh map with the closed shop and the Level 1 results (SHOP opens after Level 2).
 - **The tour.** Level 2's SHOP UNLOCKED! ("Boat Capacity available — 300 LP"). Step 1 on the balance. Step 2 on Boat Capacity with the new note on levels, rising prices and MAX LEVEL. Step 3, then the first purchase: "BOAT CAPACITY LEVEL 1!" over the card's header, with "UPGRADE · 450 POINTS" and "Need 350 more points" readable below it.
 - **Capacity and engine.**
@@ -295,6 +295,8 @@ Branch `feature/tiered-shop-upgrades`, based on `origin/main` at `46bf801` (incl
 - **Later levels.** The Level 7, 8 and 9 results with no NEW IN THE SHOP panel, the shop after Level 7 and from the map after Level 8, and pause, GAME LOST and a retry in Level 8 with every upgrade kept.
 - **End and restart.** The campaign summary ("Upgrades bought: Boat Capacity 2/2, Boat Engine 2/2, Lighthouse Power 2/2, Oxygen Boost (used), Rescue Dinghy."), RESTART CAMPAIGN (map with the closed shop), and the shop after the restart, with the tour again and every card back at 0.
 - **Window sizes.** The shop with mixed states and a purchase stamp at 800 × 600, 1024 × 768, 1280 × 720, 1920 × 1080 and 2560 × 1080. The window really resized (the captures are 800 × 450, 1024 × 576, 1280 × 720 and 1920 × 1080 pictures with bars). The layout scales as a whole and stays intact; at 800 × 600 the 12 px card text is small but readable.
+
+Looked at by eye: SHOP UNLOCKED!, tour step 2, the first purchase with too few points for tier 2, the Level 3 results, the capacity MAX LEVEL stamp, the engine MAX LEVEL stamp beside the capacity stamp, the HUD with two of three seats, OXYGEN BOOST READY!, the shop with the boost USED, the two-line lighthouse stamp, the dinghy too expensive, its UNLOCKED stamp and OWNED with all five cards final, the Level 7 results, the campaign summary, the shop after the restart, and the 800 × 600 and 2560 × 1080 sizes. The other captures were checked only by the measurement below. In the OXYGEN BOOST READY! picture the purchase ripple (unchanged from before: it grows 26 px outward from the card and fades within 1 s) was caught at 0.4 s crossing the edge of the dinghy card; it is a passing animation, not a layout overlap.
 
 Each capture also measured every card. Nothing inside a card overlapped, spilled out or was cut off, at any size. The script's other findings were its own artefacts, as in the UI audit: speech bubbles and a Level 6–10 title card still fading under a results screen because the script finishes a level instantly, and the tour tooltip "outside" the shop panel (it belongs to the spotlight layer).
 
