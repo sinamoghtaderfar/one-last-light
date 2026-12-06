@@ -8,20 +8,26 @@ extends SceneTree
 const KEYS := ["move_left", "move_right", "move_up", "move_down"]
 const LAYOUT_SEEDS := [11, 22, 33, 44, 55]
 ## Upgrade states reachable through the campaign's shop: [capacity, speed level, how the player got
-## there, dinghy owned]. The shop opens for Level 3 (Extra Seat); one more item unlocks per level:
-## Faster Engine 4, Oxygen Boost 5, Brighter Lighthouse 6, Rescue Dinghy 7, Turbo 8, Third Seat 9,
-## Lens 10. Light upgrades and the boost do not change the bot's route, so they are not separate runs.
+## there, dinghy owned]. Boat Capacity opens for Level 3, Boat Engine for 4, the Oxygen Boost for 5,
+## Lighthouse Power for 6 and the Rescue Dinghy for 7; after that a tier needs only the one before it
+## and the points. With a perfect campaign (400 points before Level 3, 600 before 4, 800 before 5,
+## 1000 before 6, 1300 before 7, 1600 before 8) that means: capacity 3 (750) and engine level 2
+## (700) from Level 5, both engine tiers with the first seat (1000) from 6, capacity 3 with engine 1
+## (1050) from 7, everything for the boat (1450) from 8. Light upgrades and the boost do not change the
+## bot's route, so they are not separate runs.
 const CONFIGS := {
 	1: [],
 	2: [],
-	3: [[2, 0, "Extra Seat", false]],
-	4: [[2, 0, "Extra Seat", false], [1, 1, "Faster Engine only", false], [2, 1, "Extra Seat and Faster Engine", false]],
-	5: [[1, 1, "Faster Engine only", false], [2, 0, "Extra Seat only", false], [2, 1, "Extra Seat and Faster Engine", false]],
-	6: [[2, 0, "Extra Seat only", false], [2, 1, "Extra Seat and Faster Engine", false]],
-	7: [[1, 0, "Rescue Dinghy only", true], [2, 1, "Extra Seat, Faster Engine and Dinghy", true]],
-	8: [[1, 2, "Turbo Engine only", false], [2, 2, "Extra Seat and Turbo Engine", false]],
-	9: [[3, 0, "Third Seat only", false], [3, 2, "Third Seat and Turbo Engine", false], [2, 1, "Extra Seat and Faster Engine", true]],
-	10: [[3, 2, "every boat upgrade", true], [2, 1, "Extra Seat and Faster Engine", false]],
+	3: [[2, 0, "Boat Capacity 1/2", false]],
+	4: [[2, 0, "Boat Capacity 1/2", false], [1, 1, "Boat Engine 1/2 only", false], [2, 1, "Capacity 1/2 and Engine 1/2", false]],
+	5: [[1, 1, "Boat Engine 1/2 only", false], [2, 0, "Boat Capacity 1/2 only", false], [2, 1, "Capacity 1/2 and Engine 1/2", false],
+		[3, 0, "Boat Capacity 2/2 only", false], [1, 2, "Boat Engine 2/2 only", false]],
+	6: [[2, 0, "Boat Capacity 1/2 only", false], [2, 1, "Capacity 1/2 and Engine 1/2", false], [3, 0, "Boat Capacity 2/2 only", false],
+		[2, 2, "Capacity 1/2 and Engine 2/2", false]],
+	7: [[1, 0, "Rescue Dinghy only", true], [2, 1, "Capacity 1/2, Engine 1/2 and Dinghy", true], [3, 1, "Capacity 2/2 and Engine 1/2", false]],
+	8: [[1, 2, "Boat Engine 2/2 only", false], [2, 2, "Capacity 1/2 and Engine 2/2", false], [3, 2, "Capacity 2/2 and Engine 2/2", false]],
+	9: [[3, 0, "Boat Capacity 2/2 only", false], [3, 2, "Capacity 2/2 and Engine 2/2", false], [2, 1, "Capacity 1/2 and Engine 1/2", true]],
+	10: [[3, 2, "every boat upgrade", true], [2, 1, "Capacity 1/2 and Engine 1/2", false]],
 }
 ## Survivors per level, last signal included.
 const EXPECTED_COUNTS := [2, 3, 4, 5, 6, 6, 7, 7, 8, 8]
@@ -142,16 +148,10 @@ func _play(level_index: int, capacity: int, speed_level: int, label: String, lay
 	var level := manager.levels[level_index]
 	manager.economy.reset_campaign()
 	# Test fixture: the upgrade state the player reached, granted without spending points.
-	if capacity >= 2:
-		manager.economy.owned["capacity_1"] = true
-	if capacity >= 3:
-		manager.economy.owned["capacity_2"] = true
-	if speed_level >= 1:
-		manager.economy.owned["speed_1"] = true
-	if speed_level >= 2:
-		manager.economy.owned["speed_2"] = true
+	manager.economy.levels["capacity"] = capacity - manager.economy.starting_capacity
+	manager.economy.levels["engine"] = speed_level
 	if use_dinghy and level.level_number == 7: # elsewhere the bot may find nobody in reach
-		manager.economy.owned["dinghy"] = true
+		manager.economy.levels["dinghy"] = 1
 	dinghy_on = use_dinghy
 	manager.load_level(level_index)
 	manager.layout.rng.seed = layout_seed

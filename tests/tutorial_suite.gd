@@ -179,7 +179,7 @@ func _check_pause_results_upgrade_and_replay() -> void:
 	var shop := _node("ShopButton") as Button
 	_expect(shop != null and shop.disabled and shop.text.contains("OPENS AFTER LEVEL 2"), "After Level 1 the SHOP is shown but stays closed until Level 2 is won")
 	shop.pressed.emit()
-	_expect(_node("ShopGrid") == null and _node("BuyButton_capacity_1") == null and not manager.can_shop(), "Pressing the closed SHOP opens nothing")
+	_expect(_node("ShopGrid") == null and _node("BuyButton_capacity") == null and not manager.can_shop(), "Pressing the closed SHOP opens nothing")
 	_expect(manager.economy.capacity == 1 and manager.points == 200, "Nothing was bought; the points are kept")
 
 	var next: Button = _node("ContinueButton") as Button

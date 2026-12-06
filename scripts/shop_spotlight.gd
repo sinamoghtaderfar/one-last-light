@@ -7,7 +7,10 @@ extends Control
 ##   click (MOUSE_FILTER_STOP), so nothing behind it can be bought or left by accident.
 ## - show_tip(panel): a tooltip panel beside the target (right, else left, else under or over it),
 ##   sliding in with a fade and a pointer towards the target.
-## - celebrate(target, text): a gold wash, a ring and sparks, and "... UNLOCKED!" stamped on the card.
+## - celebrate(target, text, anchor): a gold wash, a ring and sparks, and "BOAT CAPACITY LEVEL 1!"
+##   stamped on the card, over `anchor` (the card's name and tier, which the stamp repeats) so the
+##   new effect lines, the next price and the button stay readable. A new purchase on the same card
+##   replaces that card's stamp (one stamp per card).
 ## Only the tooltip's own buttons take input. Everything else is drawing.
 
 const DIM := Color(0.01, 0.03, 0.06, 0.52)
@@ -25,10 +28,11 @@ const TIP_RISE := 10.0
 const EDGE := 16.0
 const POINTER := 9.0
 const BURST_SECONDS := 1.0
-## How long the "... UNLOCKED!" stamp stays on the bought card. Long enough to read; it lets every
+## How long the "... LEVEL 1!" stamp stays on the bought card. Long enough to read; it lets every
 ## click through and sits on that card only, so the shop stays usable meanwhile.
 const BANNER_SECONDS := 5.0
 const SPARKS := 12
+const STAMP_FONT_SIZE := 20
 
 var target: Control
 var dimmed: bool = false
@@ -106,22 +110,29 @@ func hide_tip() -> void:
 
 
 ## A short celebration over `around` (a shop card) with a rising label.
-func celebrate(around: Control, text: String) -> void:
+func celebrate(around: Control, text: String, anchor: Control = null) -> void:
+	var rect := _rect_of(around)
+	for index in range(_bursts.size() - 1, -1, -1): # The second tier bought at once: one stamp, the new one.
+		if (_bursts[index]["rect"] as Rect2).is_equal_approx(rect):
+			var old := _bursts[index]["label"] as Label
+			if is_instance_valid(old):
+				old.name = "ReplacedCelebration" # Frees the name for the new stamp.
+				old.queue_free()
+			_bursts.remove_at(index)
 	var label := Label.new()
 	label.name = "ShopCelebration"
 	label.text = text
-	label.add_theme_font_size_override("font_size", 20)
+	label.add_theme_font_size_override("font_size", STAMP_FONT_SIZE)
 	label.add_theme_color_override("font_color", GOLD)
 	label.add_theme_color_override("font_outline_color", INK)
 	label.add_theme_constant_override("outline_size", 6)
 	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART # "EXTRA SEAT / UNLOCKED!" on two lines.
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART # "BOAT CAPACITY / LEVEL 1!" on two lines.
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	label.modulate.a = 0.0
-	var rect := _rect_of(around)
-	label.custom_minimum_size.x = clampf(rect.size.x - 40.0, 120.0, 240.0)
+	label.custom_minimum_size.x = clampf(rect.size.x - 24.0, 120.0, 260.0)
 	add_child(label)
-	_bursts.append({"rect": rect, "t": 0.0, "label": label})
+	_bursts.append({"rect": rect, "t": 0.0, "label": label, "anchor": anchor})
 	queue_redraw()
 
 
@@ -210,7 +221,14 @@ func _place_banner(burst: Dictionary) -> void:
 	var pop := clampf(t / 0.25, 0.0, 1.0)
 	label.scale = Vector2.ONE * lerpf(0.7, 1.0, _back_out(pop)) # A small overshooting pop.
 	label.modulate.a = minf(pop * 1.5, 1.0) * clampf((BANNER_SECONDS - t) / 0.45, 0.0, 1.0)
-	var centre := rect.get_center() - Vector2(0.0, 10.0 * ease(minf(t / BANNER_SECONDS, 1.0), 0.5))
+	var centre := rect.get_center()
+	var anchor := burst.get("anchor") as Control
+	if is_instance_valid(anchor):
+		# Over the card's header; a two-line stamp starts near the card's top instead, so it never
+		# reaches the effect lines below the description.
+		var header := Rect2(anchor.global_position - global_position, anchor.size)
+		centre.y = maxf(header.get_center().y, rect.position.y + PAD + 6.0 + label.size.y * 0.5)
+	centre -= Vector2(0.0, 10.0 * ease(minf(t / BANNER_SECONDS, 1.0), 0.5))
 	label.position = centre - label.size * 0.5
 
 

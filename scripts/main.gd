@@ -18,6 +18,14 @@ const PROGRESS_POS := Vector2(395, 42)
 const POINTS_POS := Vector2(985, 42)
 const MENU_WIDTH := 660.0
 const SHOP_WIDTH := 900.0
+## Shop cards: three on top (Boat Capacity, Boat Engine, Lighthouse Power), two centred below.
+const SHOP_CARD_WIDTH := 266.0
+const SHOP_ROWS := [["capacity", "engine", "light"], ["boost", "dinghy"]]
+## A second press on the card just bought, this soon after, is the rest of a double click: it must
+## not buy the next tier too. Only that card, only this briefly; every other press goes through.
+const SHOP_DOUBLE_CLICK_MSEC := 350
+var _last_purchase_id: String = ""
+var _last_purchase_msec: int = -100000
 ## Seconds each "new upgrade" moment stays on screen at a level start. The game is paused
 ## meanwhile, so it keeps to the short end of the reading range below.
 const SHOWCASE_SECONDS := 5.0
@@ -147,7 +155,10 @@ var _shop_from_map: bool = false
 var _in_shop: bool = false
 ## The shop's guided first visit (see _start_shop_tour). TRY: tooltips gone, the shop works normally.
 enum ShopTour { OFF, POINTS, SEAT, TRY }
-const SHOP_TOUR_ITEM := "capacity_1"
+const SHOP_TOUR_ITEM := "capacity"
+const SHOP_TOUR_PITCH := "Upgrade Boat Capacity to rescue two people at once!"
+const SHOP_TOUR_TIERS := "Upgrades have levels. Each level costs more than the last, up to MAX LEVEL."
+const SHOP_TOUR_SHORT := "The first level costs %d LP. Win more stars to earn the rest."
 var _shop_tour: int = ShopTour.OFF
 var _shop_spot: ShopSpotlight
 var _shop_back: Button
@@ -767,7 +778,7 @@ func _unlock_panel() -> PanelContainer:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 14)
 	margin.add_child(row)
-	var first_item := ShopCatalog.item(manager.unlocked_items[0]) if not manager.unlocked_items.is_empty() else {}
+	var first_item := ShopCatalog.upgrade(manager.unlocked_items[0]) if not manager.unlocked_items.is_empty() else {}
 	var icon := ShopIcon.new(int(first_item.get("kind", ShopCatalog.Kind.CAPACITY)))
 	icon.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(icon)
@@ -783,7 +794,7 @@ func _unlock_panel() -> PanelContainer:
 		pitch.name = "UnlockText"
 		texts.add_child(pitch)
 		if not first_item.is_empty():
-			var offer := _label("%s available — %d LP" % [first_item["title"], first_item["price"]], 14, TEAL)
+			var offer := _label("%s available — %d LP" % [first_item["title"], ShopCatalog.tier_price(first_item["id"], 1)], 14, TEAL)
 			offer.name = "UnlockOffer"
 			texts.add_child(offer)
 	else:
@@ -793,9 +804,9 @@ func _unlock_panel() -> PanelContainer:
 		texts.add_child(title)
 		var lines: Array[String] = []
 		for id in manager.unlocked_items:
-			var entry := ShopCatalog.item(id)
-			var price := int(entry["price"])
-			var afford := "You can buy it now." if manager.points >= price and manager.shop_status(id) == "" else ("Needs %s first." % ShopCatalog.title_of(entry["requires"]) if manager.shop_status(id) == "requires" else "%d more points needed." % maxi(price - manager.points, 0))
+			var entry := ShopCatalog.upgrade(id)
+			var price := manager.economy.next_price(id)
+			var afford := "You can buy it now." if manager.shop_status(id) == "" else "%d more points needed." % maxi(price - manager.points, 0)
 			lines.append("%s (%d): %s %s" % [entry["title"], price, entry["detail"], afford])
 		var text := _label("\n".join(lines), 13, TEXT)
 		text.name = "UnlockText"
@@ -835,8 +846,10 @@ func _add_next_teaser() -> void:
 	line.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 
 
-## Every item, always visible. Grey when it cannot be bought (locked, needs its first phase, or too
-## expensive), in colour as soon as the points are there, OWNED once bought.
+## Five upgrade cards, always visible: Boat Capacity, Boat Engine and Lighthouse Power on top, the
+## Oxygen Boost and the Rescue Dinghy centred below. A card is grey while its next step cannot be
+## bought (locked, or too expensive), in colour as soon as it can, and says MAX LEVEL, READY TO USE,
+## USED or OWNED once there is nothing left to buy.
 func _show_shop(from_map: bool = false) -> void:
 	if not manager.can_shop():
 		return
@@ -851,16 +864,21 @@ func _show_shop(from_map: bool = false) -> void:
 	_bank_label.size_flags_horizontal = Control.SIZE_SHRINK_CENTER # So the tour's spotlight hugs the balance.
 	var optional := _add_menu_label("Upgrades are optional: every level can be won with the boat you start with.", 12, MUTED)
 	optional.name = "ShopOptional"
-	var grid := GridContainer.new()
+	var grid := VBoxContainer.new()
 	grid.name = "ShopGrid"
-	grid.columns = 4
-	grid.add_theme_constant_override("h_separation", 10)
-	grid.add_theme_constant_override("v_separation", 10)
+	grid.add_theme_constant_override("separation", 10)
 	_menu_box.add_child(grid)
-	for entry in ShopCatalog.ITEMS:
-		grid.add_child(_shop_card(entry))
+	for row_ids in SHOP_ROWS:
+		var row := HBoxContainer.new()
+		row.name = "ShopRow%d" % grid.get_child_count()
+		row.alignment = BoxContainer.ALIGNMENT_CENTER
+		row.add_theme_constant_override("separation", 12)
+		grid.add_child(row)
+		for id in row_ids:
+			row.add_child(_shop_card(ShopCatalog.upgrade(id)))
 	_shop_feedback = _add_menu_label("", 13, MUTED)
 	_shop_feedback.name = "ShopFeedback"
+	_shop_feedback.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	var back := _button("BACK", _leave_shop)
 	back.name = "ShopBack"
 	_menu_box.add_child(back)
@@ -874,41 +892,68 @@ func _show_shop(from_map: bool = false) -> void:
 		back.grab_focus()
 
 
+## One card: icon, name, tier and its bars, what it does, what it does now, what the next step adds,
+## a status line and the button. _refresh_shop_ui fills in everything that depends on the economy.
 func _shop_card(entry: Dictionary) -> PanelContainer:
+	var id := String(entry["id"])
 	var card := PanelContainer.new()
-	card.name = "ShopCard_%s" % entry["id"]
-	card.custom_minimum_size = Vector2(202, 0)
+	card.name = "ShopCard_%s" % id
+	card.custom_minimum_size = Vector2(SHOP_CARD_WIDTH, 0)
 	var margin := MarginContainer.new()
-	for side in ["left", "right", "top", "bottom"]:
+	for side in ["left", "right"]:
+		margin.add_theme_constant_override("margin_" + side, 10)
+	for side in ["top", "bottom"]:
 		margin.add_theme_constant_override("margin_" + side, 8)
 	card.add_child(margin)
 	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 3)
+	box.add_theme_constant_override("separation", 2)
 	margin.add_child(box)
+	var header := HBoxContainer.new()
+	header.add_theme_constant_override("separation", 10)
+	box.add_child(header)
 	var icon := ShopIcon.new(int(entry["kind"]))
 	icon.name = "Icon"
-	icon.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	box.add_child(icon)
-	var title := _label(entry["title"], 15, TEXT)
+	icon.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	header.add_child(icon)
+	var names := VBoxContainer.new()
+	names.add_theme_constant_override("separation", 1)
+	names.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	names.alignment = BoxContainer.ALIGNMENT_CENTER
+	header.add_child(names)
+	var title := _label(String(entry["title"]).to_upper(), 15, TEXT)
 	title.name = "Title"
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	box.add_child(title)
+	names.add_child(title)
+	var tier_row := HBoxContainer.new()
+	tier_row.add_theme_constant_override("separation", 8)
+	names.add_child(tier_row)
+	var tier := _label("", 12, TEAL)
+	tier.name = "Tier"
+	tier_row.add_child(tier)
+	var pips := TierPips.new()
+	pips.total = ShopCatalog.max_level(id)
+	pips.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	tier_row.add_child(pips)
 	var detail := _label(entry["detail"], 12, MUTED)
 	detail.name = "Detail"
-	detail.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	detail.custom_minimum_size = Vector2(186, 32)
+	detail.custom_minimum_size.x = SHOP_CARD_WIDTH - 20.0
 	box.add_child(detail)
+	var current := _label("", 12, TEXT)
+	current.name = "Current"
+	box.add_child(current)
+	var next := _label("", 12, TEAL)
+	next.name = "Next"
+	box.add_child(next)
 	var status := _label("", 12, GOLD)
 	status.name = "Status"
-	status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(status)
-	var button := _button("", _on_shop_pressed.bind(entry["id"]))
-	button.name = "BuyButton_%s" % entry["id"]
-	button.custom_minimum_size.y = 34
+	var button := _button("", _on_shop_pressed.bind(id))
+	button.name = "BuyButton_%s" % id
+	button.custom_minimum_size.y = 32
 	button.add_theme_font_size_override("font_size", 13)
 	box.add_child(button)
-	_shop_widgets[entry["id"]] = {"card": card, "button": button, "status": status, "icon": icon}
+	_shop_widgets[id] = {"card": card, "button": button, "status": status, "icon": icon, "tier": tier,
+		"pips": pips, "current": current, "next": next, "header": header}
 	return card
 
 
@@ -925,38 +970,67 @@ func _on_shop_pressed(id: String) -> void:
 	# While a tour tooltip is up nothing behind it can be bought, not even by a stray signal.
 	if _shop_tour_blocking():
 		return
-	# The manager is the single authority: a second press, a locked item or too few points is refused.
-	if manager.buy(id) and is_instance_valid(_shop_feedback):
-		var entry := ShopCatalog.item(id)
-		if entry["kind"] == ShopCatalog.Kind.BOOST:
+	if id == _last_purchase_id and Time.get_ticks_msec() - _last_purchase_msec < SHOP_DOUBLE_CLICK_MSEC:
+		return
+	# The manager is the single authority: a locked or maxed upgrade or too few points is refused
+	# and costs nothing.
+	if manager.buy(id):
+		_last_purchase_id = id
+		_last_purchase_msec = Time.get_ticks_msec()
+	else:
+		_refresh_shop_ui()
+		return
+	if is_instance_valid(_shop_feedback):
+		var title := ShopCatalog.title_of(id)
+		var level := manager.economy.level_of(id)
+		if id == "boost":
 			_shop_feedback.text = "Oxygen Boost bought! You will be asked to take it into the next level."
+		elif ShopCatalog.is_tiered(id):
+			_shop_feedback.text = "%s is now level %d/%d! You will see it in action at the start of the next level." % [title, level, ShopCatalog.max_level(id)]
 		else:
-			_shop_feedback.text = "%s bought! You will see it in action at the start of the next level." % entry["title"]
+			_shop_feedback.text = "%s bought! You will see it in action at the start of the next level." % title
 		_shop_feedback.add_theme_color_override("font_color", TEAL)
 		_end_shop_tour() # Buying is the tour's last lesson.
 		_celebrate_purchase(id)
 	_refresh_shop_ui()
 
 
-## A gold flash on the card, sparks and "EXTRA SEAT UNLOCKED!" rising above it.
+## A gold flash on the card, sparks and "BOAT CAPACITY LEVEL 1!" stamped over its name and tier.
 func _celebrate_purchase(id: String) -> void:
 	var widgets: Dictionary = _shop_widgets.get(id, {})
 	var card := widgets.get("card") as Control
 	if not is_instance_valid(card) or not is_instance_valid(_shop_spot):
 		return
-	var entry := ShopCatalog.item(id)
-	var title := String(entry["title"]).to_upper()
-	_shop_spot.celebrate(card, ("%s READY!" if entry["kind"] == ShopCatalog.Kind.BOOST else "%s UNLOCKED!") % title)
+	_shop_spot.celebrate(card, _purchase_stamp(id), widgets.get("header") as Control)
 	var flash := card.create_tween()
 	flash.tween_property(card, "modulate", Color.WHITE, 0.6).from(Color(1.45, 1.35, 1.05)).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+
+
+## "BOAT CAPACITY LEVEL 1!", "BOAT ENGINE MAX LEVEL!", "OXYGEN BOOST READY!", "RESCUE DINGHY
+## UNLOCKED!". Too long for one line on the card, it breaks after the name ("LIGHTHOUSE POWER /
+## MAX LEVEL!"), never inside "MAX LEVEL".
+func _purchase_stamp(id: String) -> String:
+	var title := ShopCatalog.title_of(id).to_upper()
+	var news := "READY!"
+	if id != "boost" and not ShopCatalog.is_tiered(id):
+		news = "UNLOCKED!"
+	elif ShopCatalog.is_tiered(id):
+		var level := manager.economy.level_of(id)
+		news = "MAX LEVEL!" if level >= ShopCatalog.max_level(id) else "LEVEL %d!" % level
+	var line := "%s %s" % [title, news]
+	var room := clampf(SHOP_CARD_WIDTH + 2.0 * ShopSpotlight.PAD - 24.0, 120.0, 260.0) # The stamp's width (ShopSpotlight.celebrate).
+	if ThemeDB.fallback_font.get_string_size(line, HORIZONTAL_ALIGNMENT_LEFT, -1, ShopSpotlight.STAMP_FONT_SIZE).x > room:
+		return "%s\n%s" % [title, news]
+	return line
 
 
 ## --- The shop's guided first visit ------------------------------------------------------------
 ## Runs on the first shop visit of a campaign (from the results screen or the map); a campaign
 ## restart clears RescueEconomy.shop_tour_seen. Three steps, each moved on by the player:
 ## POINTS: the screen dims, a spotlight on the Light Points balance, NEXT.
-## SEAT: the spotlight glides to the Extra Seat (golden glow, the rest dimmed), GOT IT.
-## TRY: the tooltip goes, a soft highlight stays on the Extra Seat and the shop works as always.
+## SEAT: the spotlight glides to Boat Capacity (golden glow, the rest dimmed), GOT IT. Its note says
+##   that upgrades have levels, that each level costs more and that they stop at MAX LEVEL.
+## TRY: the tooltip goes, a soft highlight stays on Boat Capacity and the shop works as always.
 ##   Buying is never forced: BACK leaves as usual, and buying anything ends the tour.
 ## While a tooltip is up the overlay swallows every click and no shop button can take keyboard
 ## focus, so nothing can be bought or left by accident. SKIP (or Esc) ends the tour at once.
@@ -972,11 +1046,11 @@ func _shop_tour_next() -> void:
 	if _shop_tour != ShopTour.POINTS or not is_instance_valid(_shop_spot):
 		return
 	_shop_tour = ShopTour.SEAT
-	var note := ""
+	var note := SHOP_TOUR_TIERS
 	if manager.shop_status(SHOP_TOUR_ITEM) == "points":
-		note = "It costs %d LP. Win more stars to earn the rest." % ShopCatalog.item(SHOP_TOUR_ITEM)["price"]
+		note += " " + SHOP_TOUR_SHORT % manager.economy.next_price(SHOP_TOUR_ITEM)
 	_shop_spot.focus_on(_shop_tour_card(), true)
-	_shop_spot.show_tip(_shop_tour_tip("Buy an extra seat to rescue two people at once!", note, "GOT IT", _shop_tour_got_it, 2))
+	_shop_spot.show_tip(_shop_tour_tip(SHOP_TOUR_PITCH, note, "GOT IT", _shop_tour_got_it, 2))
 
 
 func _shop_tour_got_it() -> void:
@@ -1098,7 +1172,8 @@ func _focus_when_ready(control: Control) -> void:
 		control.grab_focus()
 
 
-## Keeps every price, state and the balance equal to the real economy.
+## Keeps every price, tier, state and the balance equal to the real economy. Called after every
+## purchase, so the next tier's price and effect appear at once.
 func _refresh_shop_ui() -> void:
 	if is_instance_valid(_bank_label) and manager.level != null and (_in_shop or manager.result == RescueGameManager.Result.VICTORY):
 		_bank_label.text = "Your Light Points: %d" % manager.points
@@ -1107,36 +1182,60 @@ func _refresh_shop_ui() -> void:
 		var button: Button = widgets["button"]
 		if not is_instance_valid(button):
 			continue
-		var entry := ShopCatalog.item(id)
+		var entry := ShopCatalog.upgrade(id)
 		var reason := manager.shop_status(id)
+		var level := manager.economy.level_of(id)
+		var top := ShopCatalog.max_level(id)
+		var price := manager.economy.next_price(id)
 		var card: PanelContainer = widgets["card"]
 		var status: Label = widgets["status"]
+		var pips: TierPips = widgets["pips"]
 		var active := reason == ""
+		var done := reason in ["max", "owned", "ready"]
+		var tiered := ShopCatalog.is_tiered(id)
+		var verb := "UPGRADE" if tiered else "BUY"
+		var lines: Array[String] = ShopCatalog.effect_lines(id, level)
+		if id == "boost":
+			lines = ["Current: " + {"ready": "ready to use", "used": "used this campaign"}.get(reason, "not bought"), "Once per campaign, for all in the water"]
+		elif not tiered:
+			lines = ["Current: " + ("owned" if level > 0 else "not owned"), "Permanent · one purchase"]
+		(widgets["tier"] as Label).text = "LEVEL %d/%d" % [level, top] if tiered else ("SINGLE USE" if id == "boost" else "PERMANENT")
+		(widgets["current"] as Label).text = lines[0]
+		(widgets["next"] as Label).text = lines[1]
+		pips.filled = level
+		pips.complete = done
+		pips.spent = reason == "used"
 		match reason:
+			"max":
+				status.text = "Maximum level reached"
+				button.text = "MAX LEVEL"
 			"owned":
-				status.text = "Owned"
+				status.text = "Waits in the harbor every level"
 				button.text = "OWNED"
+			"ready":
+				status.text = "Offered before your next level"
+				button.text = "READY TO USE"
+			"used":
+				status.text = "Used: once per campaign"
+				button.text = "USED"
 			"level":
 				status.text = "Unlocks at Level %d" % entry["unlock_level"]
 				button.text = "LOCKED"
-			"requires":
-				status.text = "Needs %s first" % ShopCatalog.title_of(entry["requires"])
-				button.text = "LOCKED"
 			"points":
-				status.text = "Need %d more points" % (int(entry["price"]) - manager.points)
-				button.text = "%d POINTS" % entry["price"]
+				status.text = "Need %d more points" % (price - manager.points)
+				button.text = "%s  ·  %d POINTS" % [verb, price]
 			_:
-				status.text = "Ready to buy"
-				button.text = "BUY  ·  %d POINTS" % entry["price"]
-		# The item the furthest open level just unlocked carries a NEW tag until it is bought.
-		if reason in ["", "points"] and int(entry["unlock_level"]) == manager.next_level_number():
+				status.text = "Ready to upgrade" if tiered else "Ready to buy"
+				button.text = "%s  ·  %d POINTS" % [verb, price]
+		# An upgrade the furthest open level just unlocked carries a NEW tag until its first purchase.
+		if reason in ["", "points"] and level == 0 and int(entry["unlock_level"]) == manager.next_level_number():
 			status.text = "NEW  ·  " + status.text
 		button.disabled = not active
-		card.set_meta("state", "owned" if reason == "owned" else ("active" if active else "grey"))
+		card.set_meta("state", "owned" if done else ("used" if reason == "used" else ("active" if active else "grey")))
 		card.add_theme_stylebox_override("panel", _style(Color("1c3d49") if active else Color("142a33"),
-			TEAL if reason == "owned" else (GOLD if active else Color("2d4655")), 8))
-		card.modulate = Color.WHITE if active or reason == "owned" else Color(0.6, 0.62, 0.64, 0.85)
-		(widgets["icon"] as ShopIcon).active = active or reason == "owned"
+			TEAL if done else (GOLD if active else Color("2d4655")), 8))
+		card.modulate = Color.WHITE if active or done else Color(0.6, 0.62, 0.64, 0.85)
+		(widgets["icon"] as ShopIcon).active = active or done
 
 
 func _show_failure() -> void:
@@ -1228,11 +1327,19 @@ func _show_campaign_complete() -> void:
 
 func _upgrade_summary() -> String:
 	var economy := manager.economy
-	if economy.purchases.is_empty():
-		return "Upgrades bought: none.   Light Points left: %d" % economy.points
 	var parts: Array[String] = []
-	for purchase in economy.purchases:
-		parts.append(ShopCatalog.title_of(purchase["id"]))
+	for id in ShopCatalog.ids():
+		var level := economy.level_of(id)
+		if level == 0:
+			continue
+		if ShopCatalog.is_tiered(id):
+			parts.append("%s %d/%d" % [ShopCatalog.title_of(id), level, ShopCatalog.max_level(id)])
+		elif id == "boost":
+			parts.append("Oxygen Boost (%s)" % ("used" if economy.boost_used else "unused"))
+		else:
+			parts.append(ShopCatalog.title_of(id))
+	if parts.is_empty():
+		return "Upgrades bought: none.   Light Points left: %d" % economy.points
 	return "Upgrades bought: " + ", ".join(parts) + ".   Light Points left: %d" % economy.points
 
 
@@ -1705,24 +1812,27 @@ func _next_showcase() -> void:
 		return
 	_showcase_item = _showcase_queue.pop_front()
 	_showcase_time = 0.0
-	var entry := ShopCatalog.item(_showcase_item)
+	var entry := ShopCatalog.upgrade(_showcase_item)
+	# One queue entry per tier bought: with both tiers queued, the first shows tier 1, the second tier 2.
+	var tier := maxi(manager.economy.level_of(_showcase_item) - _showcase_queue.count(_showcase_item), 1)
 	_showcase_panel.visible = true
 	match int(entry.get("kind", -1)):
 		ShopCatalog.Kind.CAPACITY:
+			var seats := manager.economy.starting_capacity + tier
 			_showcase_title.text = "GREAT! YOU ADDED A SEAT"
-			_showcase_text.text = "Your boat now carries %d survivors per trip." % boat.capacity
-			_seats.highlight_seat = boat.capacity - 1
+			_showcase_text.text = "Your boat now carries %d survivors per trip." % seats
+			_seats.highlight_seat = seats - 1
 		ShopCatalog.Kind.SPEED:
-			_showcase_title.text = "TURBO ENGINE!" if _showcase_item == "speed_2" else "ENGINE UPGRADED!"
-			_showcase_text.text = "Your boat is now %d%% faster." % roundi(boat.speed_level * boat.speed_bonus_per_level * 100.0)
+			_showcase_title.text = "ENGINE AT MAX LEVEL!" if tier >= ShopCatalog.max_level(_showcase_item) else "ENGINE UPGRADED!"
+			_showcase_text.text = "Your boat is now %d%% faster." % roundi(tier * boat.speed_bonus_per_level * 100.0)
 			boat.process_mode = Node.PROCESS_MODE_ALWAYS
 			boat.showcase_exhaust = true
 		ShopCatalog.Kind.LIGHT:
-			if _showcase_item == "light_2":
-				_showcase_title.text = "LIGHTHOUSE LENS!"
+			if tier >= ShopCatalog.max_level(_showcase_item):
+				_showcase_title.text = "LIGHTHOUSE AT MAX POWER!"
 				_showcase_text.text = "The beam now cuts through the darkest night."
 			else:
-				_showcase_title.text = "BRIGHTER LIGHTHOUSE!"
+				_showcase_title.text = "LIGHTHOUSE POWERED UP!"
 				_showcase_text.text = "The beam now reaches further and covers more sea."
 		ShopCatalog.Kind.DINGHY:
 			_showcase_title.text = "RESCUE DINGHY READY!"
@@ -1737,7 +1847,7 @@ func _advance_showcase(delta: float) -> void:
 	if not _showcase_active:
 		return
 	_showcase_time += delta
-	var kind := int(ShopCatalog.item(_showcase_item).get("kind", -1))
+	var kind := int(ShopCatalog.upgrade(_showcase_item).get("kind", -1))
 	var focus := Vector2(576, 324)
 	var zoom_to := 1.0
 	if kind == ShopCatalog.Kind.SPEED or kind == ShopCatalog.Kind.CAPACITY:
