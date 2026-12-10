@@ -5,6 +5,10 @@ extends CharacterBody2D
 signal passenger_count_changed
 ## The sinking animation has ended: the boat is under water (see start_sinking).
 signal sank
+## A hard hit on a real rock (at most once per IMPACT_COOLDOWN). impact: speed into the rock, px/s.
+signal rock_hit(impact: float)
+## The engine was damaged (true) or repaired (false).
+signal engine_damage_changed(damaged: bool)
 
 @export_category("Handling")
 @export var base_speed: float = 100.0
@@ -16,10 +20,37 @@ signal sank
 @export_category("Upgrades")
 @export_range(1, 12) var initial_capacity: int = 1
 @export var speed_bonus_per_level: float = 0.18
+@export_category("Engine damage")
+## Speed into a rock, along its surface normal, that counts as a hit (px/s). A boat that drifts or
+## noses along a rock stays below it; sailing into one at more than about half the starting speed
+## does not.
+@export var damage_min_impact: float = 45.0
+## Seconds after a hit before another one is reported (one hit, not one per physics frame).
+const IMPACT_COOLDOWN := 0.75
+## A contact is a new hit only if the boat had not touched that rock for this long. While the boat
+## is held against a rock, the keys keep its velocity up although it cannot move: that is pushing,
+## not hitting, and must never count.
+const CONTACT_MEMORY := 0.25
 
 var capacity: int = 1
 var passengers: Array[Survivor] = []
+## The engine upgrade: 1.0, 1.18 or 1.36. Never changed by damage.
 var speed_multiplier: float = 1.0
+## Set by the game manager from the level (Levels 8-10): rock hits damage the engine.
+var engine_damage_enabled: bool = false
+## The game manager arms damage only while an attempt runs (controls_enabled).
+var engine_damage_armed: bool = false
+## The damaged speed as a share of the upgraded speed (LevelDefinition.engine_damage_speed).
+var damage_speed_multiplier: float = 0.75
+## The engine is damaged: the boat sails at damage_speed_multiplier of its upgraded speed until
+## repair_engine(). A second hit while damaged changes nothing (no stacking).
+var engine_damaged: bool = false
+var _impact_cooldown: float = 0.0
+## Physics seconds since the scene started, and when each rock (instance id) was last touched.
+var _physics_clock: float = 0.0
+var _last_touch: Dictionary = {}
+## Seconds left of the bright flash after a hit that damaged the engine.
+var _damage_flash: float = 0.0
 var controls_enabled: bool = true
 var heading: float = PI
 ## Owned engine upgrades. From level 1 the stern shows an exhaust while the boat moves.
@@ -52,7 +83,7 @@ func _process(delta: float) -> void:
 	if sinking:
 		_advance_sinking(delta)
 		return
-	if speed_level > 0 and (showcase_exhaust or velocity.length_squared() > 100.0):
+	if engine_damaged or (speed_level > 0 and (showcase_exhaust or velocity.length_squared() > 100.0)):
 		queue_redraw()
 
 
@@ -62,7 +93,7 @@ func _physics_process(delta: float) -> void:
 		queue_redraw()
 		return
 	var movement := Input.get_vector("move_left", "move_right", "move_up", "move_down")
-	var desired_velocity := movement * base_speed * speed_multiplier
+	var desired_velocity := movement * effective_speed()
 	var rate := acceleration if movement.length_squared() > 0.0 else deceleration
 	velocity = velocity.move_toward(desired_velocity, rate * delta)
 	# A whirlpool's current carries the water, and the boat with it: it is added to the boat's own
@@ -71,13 +102,57 @@ func _physics_process(delta: float) -> void:
 	# stays below the starting speed, see Whirlpool).
 	drift = current_at(global_position)
 	velocity += drift
+	var approach := velocity
 	move_and_slide()
-	velocity = (velocity - drift).limit_length(base_speed * speed_multiplier)
+	velocity = (velocity - drift).limit_length(effective_speed())
 	_collision_flash = maxf(0.0, _collision_flash - delta)
+	_damage_flash = maxf(0.0, _damage_flash - delta)
+	_impact_cooldown = maxf(0.0, _impact_cooldown - delta)
+	_physics_clock += delta
 	if get_slide_collision_count() > 0:
 		_collision_flash = 0.18
+		_check_rock_impact(approach)
 	if velocity.length_squared() > 16.0:
 		heading = lerp_angle(heading, velocity.angle(), minf(turn_speed * delta, 1.0))
+	queue_redraw()
+
+
+## The speed the keys drive the boat at: base × engine upgrade × damage (when damaged).
+func effective_speed() -> float:
+	return base_speed * speed_multiplier * (damage_speed_multiplier if engine_damaged else 1.0)
+
+
+## Only real rocks count (not the chart's edges, the island, the harbor or anything else), and only
+## a hit: the speed the boat had into the rock along its surface normal, before the slide took it
+## away, must reach damage_min_impact. Resting against a rock or sliding along it stays far below.
+func _check_rock_impact(approach: Vector2) -> void:
+	var strongest := 0.0
+	for index in range(get_slide_collision_count()):
+		var collision := get_slide_collision(index)
+		if not collision.get_collider() is NavigationRock:
+			continue
+		var id := collision.get_collider_id()
+		var fresh := _physics_clock - float(_last_touch.get(id, -INF)) > CONTACT_MEMORY
+		_last_touch[id] = _physics_clock
+		if fresh:
+			strongest = maxf(strongest, -approach.dot(collision.get_normal()))
+	if strongest < damage_min_impact or _impact_cooldown > 0.0:
+		return
+	_impact_cooldown = IMPACT_COOLDOWN
+	rock_hit.emit(strongest)
+	if engine_damage_enabled and engine_damage_armed and not engine_damaged:
+		engine_damaged = true
+		_damage_flash = 0.45
+		engine_damage_changed.emit(true)
+		queue_redraw()
+
+
+## Back to the full upgraded speed (the next rescue, a restart). Does nothing if not damaged.
+func repair_engine() -> void:
+	if not engine_damaged:
+		return
+	engine_damaged = false
+	engine_damage_changed.emit(false)
 	queue_redraw()
 
 
@@ -165,6 +240,10 @@ func reset_boat(spawn_position: Vector2) -> void:
 	_sink_reported = false
 	heading = PI
 	_collision_flash = 0.0
+	_damage_flash = 0.0
+	_impact_cooldown = 0.0
+	_last_touch.clear()
+	repair_engine() # A new attempt starts with a sound engine.
 	passengers.clear()
 	controls_enabled = true
 	passenger_count_changed.emit()
@@ -188,13 +267,17 @@ func _draw() -> void:
 		var wake_length := clampf(velocity.length() * 0.11, 3.0, 26.0)
 		draw_line(Vector2(-24, -5), Vector2(-26 - wake_length, -10), Color(0.65, 0.88, 0.91, 0.32), 1.5, true)
 		draw_line(Vector2(-24, 5), Vector2(-26 - wake_length, 10), Color(0.65, 0.88, 0.91, 0.32), 1.5, true)
-	if speed_level > 0 and (moving or showcase_exhaust):
+	if engine_damaged:
+		_draw_damage_smoke(moving)
+	elif speed_level > 0 and (moving or showcase_exhaust):
 		_draw_exhaust(2.0 if showcase_exhaust else 1.0)
 	# The boat illustration for the seats bought (1-, 2- or 3-Seat-Boat). The art's bow points left,
 	# so it is turned half a turn to point along the heading; it is centred on the hull's collision.
 	var texture: Texture2D = GameArt.BOATS[clampi(capacity, 1, GameArt.BOATS.size()) - 1]
 	draw_set_transform(Vector2.ZERO, heading + PI, Vector2.ONE * GameArt.BOAT_SCALE)
 	var tint := Color(1.0, 0.62, 0.58) if _collision_flash > 0.0 else Color.WHITE
+	if _damage_flash > 0.0:
+		tint = Color.WHITE.lerp(Color(1.0, 0.55, 0.25), clampf(_damage_flash / 0.45, 0.0, 1.0))
 	draw_texture(texture, -texture.get_size() * 0.5, tint)
 	# A rescued survivor sits on a seat: orange life jacket and a head, so a loaded boat is obvious.
 	for index in range(mini(passengers.size(), GameArt.BOAT_SEATS.size())):
@@ -233,6 +316,20 @@ func _draw_sinking() -> void:
 		for spray in range(8):
 			var direction := Vector2.from_angle(TAU * spray / 8.0 + 0.3)
 			draw_circle(direction * (6.0 + splash * 16.0), 2.6 * (1.0 - splash) + 0.6, Color(GameArt.LIGHT, 0.8 * (1.0 - splash)))
+
+
+## A damaged engine: grey-brown smoke puffs rising from the stern (thicker while moving) and a dim,
+## flickering glow where the exhaust should be. Drawn in the hull's frame, under the boat art.
+func _draw_damage_smoke(moving: bool) -> void:
+	var puffs := 6 if moving else 4
+	for index in range(puffs):
+		var phase := fposmod(_engine_time * (0.9 if moving else 0.6) + index / float(puffs), 1.0)
+		var sway := sin(_engine_time * 3.0 + index * 1.7) * 3.0
+		var point := Vector2(-24.0 - phase * (22.0 if moving else 10.0), sway + (index % 2 * 2 - 1) * phase * 6.0)
+		var radius := 2.5 + phase * 6.0
+		draw_circle(point, radius, Color(Color("6b625c").lerp(Color("a9a39d"), phase), (1.0 - phase) * 0.7))
+	var flicker := 0.35 + 0.35 * absf(sin(_engine_time * 13.0))
+	draw_circle(Vector2(-25, 0), 2.4, Color("ff7a3d", flicker))
 
 
 ## Puffs of engine exhaust drifting back from the stern; bigger during the upgrade showcase.
