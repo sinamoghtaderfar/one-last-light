@@ -18,6 +18,9 @@ godot --headless --path . --fixed-fps 60 --script res://tests/expansion_suite.gd
 godot --headless --path . --fixed-fps 60 --script res://tests/shop_tour_suite.gd
 godot --headless --path . --fixed-fps 60 --script res://tests/hazard_suite.gd
 godot --headless --path . --fixed-fps 60 --script res://tests/balance_suite.gd
+godot --headless --path . --fixed-fps 60 --script res://tests/engine_damage_suite.gd
+godot --headless --path . --fixed-fps 60 --script res://tests/layout_suite.gd
+godot --headless --path . --fixed-fps 60 --script res://tests/combined_suite.gd
 ```
 
 Each suite prints `NAME SUITE: n/n checks passed` and exits non-zero on any failure. `balance_suite.gd -- 7` plays only Level 7. `tests/tools/plan_report.gd` (route lengths and suggested budgets) and `tests/tools/capture_screens.gd` (renders the expansion's key screens to PNG in a real window: `godot --path . --fixed-fps 60 --script res://tests/tools/capture_screens.gd -- <folder>`) are authoring aids, not tests. So are `tests/tools/whirlpool_report.gd` (placement success, timing and fallback spots per level: `godot --headless --path . --script res://tests/tools/whirlpool_report.gd -- 40`) and `tests/tools/capture_whirlpools.gd` (the Phase 2 real-window states).
@@ -518,6 +521,188 @@ Steering needs held keys, which the browser tool cannot send, so sinking and esc
 1. Is the reaction time (about 2 s from the dashed ring to the eye when doing nothing) right for people, especially in the dark levels, where a whirlpool outside the beam is dimmer?
 2. Is the Level 3 tip read in time, and is the automatic restart after a sinking clear (the heart-break caption, then the countdown)?
 3. Does a sinking feel fair on Levels 9–10, where three whirlpools and eight survivors share the sea?
+
+## Phases 3 & 4: engine damage, oxygen balance, procedural rocks and whirlpools
+
+Branch `feature/engine-damage-oxygen-balance`, from the Phase 2 commit `977d247`. Same machine and Godot build as above.
+
+### Engine damage (Levels 8–10)
+
+| Rule | Value / behaviour |
+|---|---|
+| What counts | A **new** contact with a `NavigationRock` (one not touched in the last 0.25 s) at ≥ **45 px/s** into the rock (`RescueBoat.damage_min_impact`). The chart's edge, the island, survivors, the harbor and a boat pressed against a rock do not count. |
+| Feedback | At most one report every **0.75 s** (`IMPACT_COOLDOWN`); hits never stack. |
+| Speed | effective = base × upgrade × **0.75** (`LevelDefinition.engine_damage_speed`). `base_speed` and `speed_multiplier` are never written. |
+| Repair | The next **successful boat pickup** (ACTIVE → ON_BOAT). Not a refused E (full boat, nobody in the ring), a discovery, a drowning, or the dinghy's pickup. |
+| Completion-safe repair | Unloading at the harbor while damaged with **nobody left in the water** repairs it ("ENGINE RESTORED! Nobody left to rescue — the harbor crew fixed it."). On Level 10 the last signal then goes up and is reached at full speed. Its air is fitted for a damaged engine. |
+| Resets | Retry, the automatic restart after a sinking, and a new level all start with a sound engine. Pause keeps the damage. Upgrades are untouched. Nothing can damage the engine between attempts. |
+| Messages | "ENGINE DAMAGED! Speed reduced until your next rescue." / "ENGINE RESTORED! Rescue successful — full speed recovered." in the footer, plus floating text over the boat. |
+| Visuals | An orange flash on the hit, smoke puffs and an ember at the stern while damaged, and **ENGINE 75%** in the header in place of the title. It never covers the chart, survivors or AIR readouts. |
+
+### Procedural rocks and whirlpools (all ten levels)
+
+- **Every attempt draws a new layout:** first start, retry, replay from the map and the automatic restart after a sinking. No snapshot is kept.
+- **Seeded and exposed:** `RescueGameManager.layout_seed`. Setting `next_layout_seed` before `prepare_round()` reproduces a layout exactly. The seed is mixed with the level number, so one seed never gives two levels the same reef.
+- **Rocks (`RockLayout`):**
+  - Count is unchanged (8 per level).
+  - Each attempt draws a random variant (all 8 variants) and a radius of 22–32 px.
+  - Spacing: 40 px of open water between rocks and from the chart's edge; clear of the island art (+70 px) and the harbor (190 px + r); off the boat's sail-in path; clear of the HUD bars and Level 1's mouse hint.
+  - Each rock is the best spread of 4 candidates.
+  - The collider is moved and resized with the art (`force_update_transform`).
+  - Routes and the dinghy are re-planned (`RoutePlanner.colliders_changed()`).
+- **Whirlpools:** Phase 2's counts, rules and pull are unchanged, and they are now placed around the new rocks.
+- **Jointly validated:** survivors and whirlpools are drawn on the new rocks. A layout is accepted only if every survivor is reachable on routes that keep **16 px** (`RescueGameManager.ROUTE_MARGIN`) beside every rock and every whirlpool keep-out, and none is more than a detour factor longer than the straight line from the harbor.
+- **Bounded retries:** up to 40 rock draws × 48 whirlpool draws. After that, the verified fallback is the level's own scene rocks, the Phase 2 fallback whirlpool spots and the file survivors, with the same counts and a warning in the log. It was never needed in 1,100 + 1,100 seeded layouts.
+- **Debug check:** in debug builds `LayoutValidator.check()` re-checks every random layout on the live nodes (colliders vs art, spacing, pulls, routes, the beginner's oxygen) and logs any problem as an error.
+- **Generation time** (`tests/tools/layout_report.gd`, 110 seeds per level, debug build):
+
+| Levels | Mean | Slowest |
+|---|---|---|
+| 1–8 | 22–47 ms | — |
+| 9 | 219 ms | 0.9 s |
+| 10 | 262 ms | 1.3 s |
+
+### Phase 2 defects: before / after
+
+Measured with `tests/tools/defect_evidence.gd` (120 seeds) on a worktree of `977d247` and on this branch. The after-evidence is also asserted by `layout_suite.gd` (110 seeds each).
+
+| Defect | Phase 2 (`977d247`) | Now |
+|---|---|---|
+| Level 10 must always have 3 whirlpools | **2 of 120** layouts had only 2 ("reduced": seeds 12 and 119). | **0 of 120**. The "reduced" mode is deleted. Layout suite: 110 of 110 seeds (11, 44, 55 among them) have exactly 3 live, drawn, pulling, registered whirlpools that every route keeps out of. |
+| Level 3 tip must cover nothing | The tip covered something in **162 of 360** shown tips (120 layouts × start / all found / all found + red): survivor figures 165×, AIR readouts 108×, harbor sign 9×, harbor 4×, island 2×, lighthouse label 2×. | **0 of 360**. The tip is placed only where its whole panel misses every survivor figure and readout (found or not), urgent markers, island, tower, label, harbor and sign, header, footer, banner, callouts and the eye. If no spot exists it waits; that never happened. |
+
+Screenshots: `docs/phase34/d1_before_level3_tip_phase2.jpg` (the tip over survivor 01's ring) and `d1_after_level3_tip.jpg` (same seed and state, open water).
+
+### Oxygen (Phase 4)
+
+**Audit before the change.** The best starting-boat plan kept about **61–66 %** of the air at the tightest pickup on every level from 2 to 10: no curve. On Levels 6–10 almost every budget was set by `fit_air`'s 40 % beginner floor, not by the level file.
+
+**Change.** On Levels 6–10 each non-reserve budget is refitted on the attempt's **real routes**:
+- The model is a beginner who takes the least-air survivor first (Levels 7–10), or the nearest (Level 6), one per trip.
+- It includes the thinking, searching and pickup times.
+- It includes one rock hit's worth of slowdown on Levels 8–10 (the slowest leg so far × (1/0.75 − 1) + 2 s).
+- It keeps a level's share of air at that beginner's tightest pickup (`route_air_share`):
+
+| Level | 6 | 7 | 8 | 9 | 10 |
+|---|---|---|---|---|---|
+| `route_air_share` | 0.40 | 0.37 | 0.33 | 0.29 | 0.27 |
+
+Budgets are only raised (never below the level file's), and Levels 1–5 are unchanged (`route_air_share` 0, golden test).
+
+**Result** (`tests/tools/oxygen_report.gd`, 20+ seeds per level, best plan for the starting boat, tightest share of air at a pickup):
+
+| Level | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Mean | 82 % | 63 % | 60 % | 62 % | 61 % | 60 % | 56 % | 57 % | 53 % | 54 % |
+| Worst | 82 % | 61 % | 57 % | 59 % | 57 % | 58 % | 53 % | 55 % | 51 % | 52 % |
+
+- Level 8's mean is level with Level 7 because its budgets also absorb a possible engine hit.
+- Group means fall: Levels 1–2 > 3–5 > 6–7 > 8–10, asserted by `combined_suite.gd`.
+- Three stars stay possible for the starting boat in every seeded layout (also with one rock hit on Levels 8–10).
+- Mean air on Level 10 went from 141 s to 108 s.
+
+**Oxygen Boost:**
+- **Unchanged rules** (asserted): unlocks at Level 5, 400 LP, +15 s, one per campaign, offered before a level and armed by "YES, BRING IT".
+- **New visual:** every boosted survivor in the water shows the oxygen-tank art rising and fading above them for 1.8 s.
+
+**Designed boost challenges.** Each was found with `tests/tools/boost_challenge_search.gd` and confirmed by playing it with the bot:
+
+| Level / seed | Loadout and plan | Without the boost | Boost just before the first at-risk pickup | Boost just after it |
+|---|---|---|---|---|
+| **Level 8, seed 70** | Starting boat (capacity 1, engine 0), boost bought; nearest first, one per trip: 02, 07, 03, 04, 06, 01, 05 | 06 picked up at ~14 % air: **2 stars** | **3 stars** | 2 stars, boost spent on the others |
+| Level 6, seed 120 | Same loadout; nearest first | 05 and 01 picked up in the red: 2 stars | 3 stars | 2 stars |
+
+To reproduce: set `manager.next_layout_seed = 70` before starting Level 8. A boost pressed during the countdown, or with nobody in the water, is refused and kept (no waste).
+
+### New tests
+
+| Suite / tool | What it checks |
+|---|---|
+| `tests/engine_damage_suite.gd` (105) | Steers the real boat into this attempt's rocks with the movement actions: levels 1–7 unaffected; exact speeds at engine 0/1/2 (100→75, 118→88.5, 136→102); no stacking; soft touch; cooldown; edge/island/survivor/harbor; every recovery rule above; completion-safe repair on Levels 8 and 10; pause, retry, sinking restart, new level; HUD and messages. |
+| `tests/layout_suite.gd` (1233) | 110 seeds × 10 levels (1,100 layouts): all random, counts exact, LayoutValidator clean, every variant and size used, generation < 3 s; diversity (rocks move 67–76 px, survivors 61–130 px, whirlpools 145–302 px on average between seeds, ≤ 2 % of pairs within 10 px); determinism (seeds 7, 11, 44, 55); Level 10 three whirlpools; Level 3 tip (110 × 3 states); new layout on first start, retry, replay and sinking restart, no stale collider; the dinghy never crosses a rock. |
+| `tests/combined_suite.gd` (107) | RescueBot (keys and E on the real scene) plays Levels 8–10: the oxygen curve, the boost challenges, and the 18 scenarios (below). |
+| `balance_suite.gd` | Now steers at `effective_speed()`, follows each route leg's line, sheds sideways speed before a turn, taps instead of holding keys and eases off above 60 px/s within 45 px of a rock, and plans with a 16 px margin. New check on Levels 8–10: the careful bot **never damages the engine** (0 hits in every run). |
+| `tests/support/rescue_bot.gd`, `level_planner.gd` | The planner's optional `damage` option models a deliberate hit: detour, stop, 75 % pace until the next pickup. |
+| `tests/tools/` | `layout_report.gd`, `oxygen_report.gd`, `boost_challenge_search.gd`, `defect_evidence.gd`, `capture_phase34.gd` (authoring aids). |
+
+**The 18 Level 8–10 scenarios in `combined_suite.gd`:**
+1. No upgrades (L8, L9, L10 → 3 stars, no hit, no sinking).
+2. With a collision (L8).
+3. Engine 1/2 with a collision (L9).
+4. Engine 2/2 with a collision (L10).
+5. Capacity 1/2 (L9).
+6. Capacity 2/2 (L10, with engine 2/2).
+7. Boost available: offered by the question, taken, usable.
+8. Boost consumed: spent, not offered on L9, no button, L9 still won.
+9. Boost too early: refused during the countdown and with nobody in the water (and in `progression_suite`).
+10. Boost optimal: the challenges above.
+11. Multiple whirlpools: L10's three.
+12. Multiple urgent survivors (L8 seed 165: two at yellow/red, one boost lifts both; only survivors in the water pulse).
+13. Damage then pickup.
+14. Damage while full (E refused, still damaged).
+15. Harbor return while damaged (≤ 75 % speed; unload with others left does not repair).
+16. Multiple seeds (3 per level with a hit).
+17. Auto-restart after a sinking (one life, new seed, engine repaired, then won).
+18. Manual retry (new seed, sound engine, won with 3 stars).
+
+**How the slowdown is checked.** In every collision run the plan comes from `LevelPlanner.best_plan(..., damage)`: the detour to the rock, a 2 s stop, then 75 % pace until the next pickup (+2.6 to +4.8 s per hit in these layouts). Between the hit and that pickup, the bot's top speed in open water (no current, over 45 px from any rock) must equal 75 % of the upgraded speed: at most +1.5 px/s, at least −4 px/s when it had a second of open water.
+
+In 10 of 12 runs it measured exactly 75.0 / 102.0 px/s. In 2 runs (Level 9 seeds 119 and 221) the whole slow leg ran beside rocks, where the careful bot slows to 60 px/s anyway, so only the upper bound applied.
+
+An earlier version compared leg times from paired runs (same seed, without and with the hit). It was dropped as an assertion: after a hit the bot starts its next leg from the rock on a different route, and leg times varied by ±4 s (one outlier +24 s), so the comparison could not tell the slowdown from route noise.
+
+### What changed in existing tests
+
+- **`expansion_suite.gd` golden test.** It compares Levels 1–5's random survivors and air with values recorded from the original five-level game. Those values were drawn on the level's original rocks, so the test now restores the scene rocks (`_restore_scene_rocks()`) and replays the survivor draw on them. It still requires identical results. A new check asserts `route_air_share == 0` on Levels 1–5.
+- **`balance_suite.gd`.**
+  - The stall message gained diagnostics.
+  - The bot uses `effective_speed()` and steers more carefully (above).
+  - The route margin went from 10 to 16 px; the rock-hit check is new.
+  - No threshold was changed.
+
+### Real-window and Web verification
+
+**Real window, 1152 × 648.** Captured with `tests/tools/capture_phase34.gd` and inspected; the images are in `docs/phase34/`:
+- Levels 1 (seeds 1 and 2), 3 (tip, start and all-found-red), 7, 9 and 10 (seeds 11, 44, 55).
+- Engine damage on Level 8: the hit, smoke and ENGINE 75%, then "Got you! ENGINE RESTORED!" after the next pickup at full speed.
+- The boost: its button, then the "+15 s" banner with the tank pulse above the survivors.
+
+**Web:** `--export-release "Web"` exit 0. Served locally and opened in the desktop app's built-in Chromium, the level map loads.
+
+The game has no saved progress, so Level 10 cannot be reached in the browser without winning Levels 1–9. A throwaway copy (not committed) used a harness scene that opens Level 10 through the game's own level select (Levels 1–9 marked won). Final code, visible pane:
+- **Generation:** 33–622 ms per attempt (six attempts), always 3 whirlpools from a random layout.
+- **Frame rate:** 138.9 fps average over 10 s of play (lowest 1-second reading 134). The level then ran unattended to GAME LOST with no console errors.
+
+Earlier harness builds, before the final rock spacing:
+- Visible pane: 167.6 fps. Hidden pane: 30.9 fps, because the browser itself throttled to ~31 animation frames per second.
+- One of those earlier builds logged a WebGL `RangeError: Invalid array length` in `glGenVertexArrays` after its measurement, while the level ran on unattended. It did not reproduce with the final build; its cause is unknown.
+
+### Limits and open questions
+
+- **Rocks inside a whirlpool's pull.** Phase 2's rule keeps a whirlpool's centre 60 px from any rock's surface, so a rock can sit in a whirlpool's outer ring (visible in some captures). It was kept as a Phase 2 mechanic. Whether players find it fair on Levels 8–10, where hitting it damages the engine, needs a playtest.
+- **Bot pace.** RescueBot sails about 10–50 % slower than the planner's ideal line. Three-star expectations after a deliberate hit are asserted only when the plan, replayed at the bot's measured pace, keeps everyone out of the red. Otherwise the run is reported (one case: Level 9 seed 119, 2 stars).
+- **Narrow gaps.** Gaps of 40–55 px between rocks can exist. Routes that keep 16 px clear always exist too (validated), but a player who threads a narrow gap may graze a rock.
+- **Playtests still needed:** Is 45 px/s the right damage threshold for people? Are the Level 8–10 oxygen budgets fair for real players (who are not bots)? Is the Level 8 seed 70 boost decision readable?
+
+### Phase 3/4 results
+
+| Suite | Phase 2 | Phases 3 & 4 |
+|---|---|---|
+| `runtime_suite.gd` | 76/76 | 76/76 |
+| `tutorial_suite.gd` | 79/79 | 79/79 |
+| `intro_suite.gd` | 127/127 | 127/127 |
+| `hud_suite.gd` | 311/311 | 311/311 |
+| `progression_suite.gd` | 416/416 | 416/416 |
+| `expansion_suite.gd` | 115/115 | 116/116 |
+| `shop_tour_suite.gd` | 66/66 | 66/66 |
+| `hazard_suite.gd` | 190/190 | 190/190 |
+| `balance_suite.gd` | 871/871 | 894/894 |
+| `engine_damage_suite.gd` | — | 105/105 |
+| `layout_suite.gd` | — | 1233/1233 |
+| `combined_suite.gd` | — | 107/107 |
+| **Total** | 2251 | **3720** |
+
+The startup check (`--quit-after 60`) printed no errors or warnings.
 
 ## Results (final run)
 
