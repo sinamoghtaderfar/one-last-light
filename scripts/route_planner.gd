@@ -14,6 +14,9 @@ var _radius: float
 var _margin: float
 var _graph := AStar2D.new()
 var _built := false
+## Circles that routes keep out of besides the colliders (the whirlpools): [centre, radius], with the
+## hull and the margin added on top. A segment that starts inside one may leave it.
+var _keep_out: Array = []
 
 
 func _init(boat: CharacterBody2D, world: Node2D, hull_radius: float, margin: float = 0.15) -> void:
@@ -23,7 +26,23 @@ func _init(boat: CharacterBody2D, world: Node2D, hull_radius: float, margin: flo
 	_margin = margin
 
 
+## Replaces the keep-out circles (see _keep_out). The graph is rebuilt on the next route.
+func set_keep_out(circles: Array) -> void:
+	_keep_out = circles.duplicate(true)
+	_graph.clear()
+	_built = false
+
+
+func keep_out() -> Array:
+	return _keep_out
+
+
 func clear_segment(start: Vector2, finish: Vector2) -> bool:
+	for circle: Array in _keep_out:
+		var centre: Vector2 = circle[0]
+		var reach: float = float(circle[1]) + _radius + _margin
+		if start.distance_to(centre) >= reach and Geometry2D.get_closest_point_to_segment(centre, start, finish).distance_to(centre) < reach:
+			return false
 	var pose := _boat.global_transform
 	pose.origin = start
 	return not _boat.test_move(pose, finish - start, null, _margin, true)
@@ -81,9 +100,16 @@ func _build_graph() -> void:
 			for corner in [Vector2(-1, -1), Vector2(1, -1), Vector2(1, 1), Vector2(-1, 1)]:
 				var offset: Vector2 = half_size * corner
 				_add_waypoint(collider.global_position + offset.rotated(collider.global_rotation))
+	for circle: Array in _keep_out:
+		var radius := (float(circle[1]) + _radius + _margin + CLEARANCE) / cos(PI / CIRCLE_STEPS)
+		for step in range(CIRCLE_STEPS):
+			_add_waypoint((circle[0] as Vector2) + Vector2.from_angle(TAU * step / CIRCLE_STEPS) * radius)
 
 
 func _add_waypoint(point: Vector2) -> void:
-	# Another rock or the boundary can cover a candidate on a nearby shape.
+	# Another rock, the boundary or a whirlpool can cover a candidate on a nearby shape.
+	for circle: Array in _keep_out:
+		if point.distance_to(circle[0]) < float(circle[1]) + _radius + _margin:
+			return
 	if clear_segment(point, point):
 		_add_endpoint(point)

@@ -123,6 +123,13 @@ var _late_arrival: bool = false
 var _heart_break: HeartBreak
 var _heart_freeze: bool = false
 var _results_pending: bool = false
+## The boat sank with lives left: the level restarts once the heart-break is over.
+var _restart_pending: bool = false
+## This attempt is the automatic restart after a sinking (the first-whirlpool tip is not repeated).
+var _restarted_after_accident: bool = false
+## The first-whirlpool tip (Level 3): its panel and the seconds it has left.
+var _whirlpool_tip: PanelContainer
+var _whirlpool_tip_time: float = 0.0
 ## Level 1 guided tour and the first-sighting warning.
 var _tour_layer: CanvasLayer
 var _tour: TourOverlay
@@ -132,6 +139,9 @@ var _banner_time: float = 0.0
 var _sighting_shown: bool = false
 ## How long the gold banner fades out at the end of its time (it stays reading_seconds in all).
 const BANNER_FADE_SECONDS := 0.6
+## Level 3's first-whirlpool tip.
+const WHIRLPOOL_TIP_TITLE := "WATCH OUT! WHIRLPOOLS PULL YOUR BOAT IN!"
+const WHIRLPOOL_TIP_NOTE := "Steer away before you reach the center."
 var _banner_queue: Array[String] = []
 var _last_full_bubble: int = -100000
 ## Level 1: the progress bar is explained while the boat is on its way.
@@ -198,6 +208,8 @@ func _ready() -> void:
 	manager.round_ended.connect(_show_results)
 	manager.last_signal_raised.connect(_on_last_signal_raised)
 	manager.dinghy_delivered.connect(_on_dinghy_delivered)
+	manager.boat_sinking.connect(_on_boat_sinking)
+	manager.boat_sank.connect(_on_boat_sank)
 	manager.configure(boat, lighthouse, harbor, $World/Survivors)
 	_flares = DistressFlares.new()
 	_flares.manager = manager
@@ -219,6 +231,7 @@ func _process(delta: float) -> void:
 	_advance_boost_button(delta)
 	_advance_title_card(delta)
 	_advance_finale(delta)
+	_advance_whirlpool_tip(delta)
 	_redraw_sea_if_needed()
 	_refresh_hud()
 	harbor.set_boat_present(harbor.contains_point(boat.global_position))
@@ -364,8 +377,9 @@ func _draw_heart_slots() -> void:
 			GameArt.draw_fitted(_hearts_row, GameArt.HEART_EMPTY, Rect2(heart.position, heart.size).grow(-1.0))
 
 
+## Hearts still showing: the level's lives less drowned survivors and boats lost to whirlpools.
 func lives_left() -> int:
-	return maxi(_hearts.size() - manager.lost_count, 0)
+	return mini(manager.lives_left(), _hearts.size())
 
 
 func _level_title() -> String:
@@ -1290,6 +1304,8 @@ func _show_failure() -> void:
 	var reason := ""
 	if manager.result == RescueGameManager.Result.TIME_RAN_OUT:
 		reason = "Time ran out"
+	elif manager.result == RescueGameManager.Result.BOAT_SUNK:
+		reason = "Your boat sank in a whirlpool"
 	else:
 		if manager.lost_ids.size() > 1:
 			reason = "%s survivors drowned" % NUMBER_WORDS[mini(manager.lost_ids.size(), NUMBER_WORDS.size() - 1)].capitalize()
@@ -1299,11 +1315,18 @@ func _show_failure() -> void:
 			reason = "A survivor was lost"
 	var why := _add_menu_label(reason, 28, Color("fa958a"))
 	why.name = "FailureReason"
-	if manager.result == RescueGameManager.Result.SURVIVOR_LOST:
-		var lives := manager.level.lives()
-		var rule := _add_menu_label("Level %d has %d %s: %s ends the level. Stars are only earned for a won level." % [
+	var lives := manager.level.lives()
+	var rule_text := ""
+	if manager.result == RescueGameManager.Result.BOAT_SUNK or (manager.result == RescueGameManager.Result.SURVIVOR_LOST and manager.accidents > 0):
+		# A boat lost to a whirlpool costs a life too, so the plain "N drowned survivors" rule would not add up.
+		rule_text = "Level %d has %d %s: each drowned survivor or sunken boat costs one. Stars are only earned for a won level." % [
+			manager.level_number, lives, "life" if lives == 1 else "lives"]
+	elif manager.result == RescueGameManager.Result.SURVIVOR_LOST:
+		rule_text = "Level %d has %d %s: %s ends the level. Stars are only earned for a won level." % [
 			manager.level_number, lives, "life" if lives == 1 else "lives",
-			"one drowned survivor" if lives == 1 else "%s drowned survivors" % NUMBER_WORDS[mini(lives, NUMBER_WORDS.size() - 1)].to_lower()], 14, MUTED)
+			"one drowned survivor" if lives == 1 else "%s drowned survivors" % NUMBER_WORDS[mini(lives, NUMBER_WORDS.size() - 1)].to_lower()]
+	if rule_text != "":
+		var rule := _add_menu_label(rule_text, 14, MUTED)
 		rule.name = "LivesRule"
 		rule.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_add_menu_label("%d of %d delivered   ·   %d lost   ·   %d still in the water   ·   %d aboard" % [manager.delivered_count, manager.revealed_total(), manager.lost_count, manager.active_count(), manager.aboard_count()], 16, TEXT)
@@ -1469,14 +1492,15 @@ func _toggle_pause() -> void:
 ## stay inactive. One elapsed-time value drives the number, the boat and the overlay, so the
 ## sequence takes three seconds at any frame rate. Gameplay is switched on exactly once, in
 ## _finish_intro, after the boat has reached its berth.
-func _begin_level_intro() -> void:
+func _begin_level_intro(after_accident: bool = false) -> void:
 	if _intro_active:
 		return
 	_clear_menu()
 	_cue.stop()
 	_reset_late_arrival()
 	_reset_feedback()
-	manager.prepare_round()
+	manager.prepare_round(after_accident)
+	_restarted_after_accident = after_accident
 	_intro_elapsed = 0.0
 	_go_remaining = 0.0
 	_intro_active = true
@@ -1594,6 +1618,8 @@ func _reset_feedback() -> void:
 		_end_showcase(false)
 	_sighting_shown = false
 	_results_pending = false
+	_restart_pending = false
+	_hide_whirlpool_tip()
 	if _heart_freeze:
 		_heart_freeze = false
 		get_tree().paused = _paused
@@ -1602,7 +1628,7 @@ func _reset_feedback() -> void:
 
 
 func _on_survivor_lost(survivor: Survivor) -> void:
-	var game_over := manager.lost_count > manager.level.allowed_losses
+	var game_over := manager.lost_count + manager.accidents > manager.level.allowed_losses
 	var left := lives_left()
 	var caption := "Survivor %02d drowned" % survivor.survivor_id
 	if not game_over:
@@ -1619,6 +1645,11 @@ func _advance_heart_break(delta: float) -> void:
 
 
 func _on_heart_break_finished() -> void:
+	if _restart_pending:
+		# A whirlpool took the boat and a life is left: the level starts again from its countdown.
+		_restart_pending = false
+		_begin_level_intro(true)
+		return
 	if _heart_freeze:
 		_heart_freeze = false
 		get_tree().paused = _paused
@@ -1626,6 +1657,120 @@ func _on_heart_break_finished() -> void:
 	if _results_pending:
 		_results_pending = false
 		_show_results()
+
+
+## --- Whirlpools ---------------------------------------------------------------------------------
+## The boat reached an eye: the speech bubbles and hints go, the sinking plays in the world.
+func _on_boat_sinking(_whirlpool: Whirlpool) -> void:
+	_tour.clear()
+	_cue.stop()
+	_hide_whirlpool_tip()
+	_float_text("Pulled under!", Color("fa958a"))
+
+
+## The boat is under: one heart breaks. Then either the level starts again with the lives left
+## (_on_heart_break_finished) or, with none left, the GAME LOST screen follows (round_ended).
+func _on_boat_sank(game_over: bool) -> void:
+	var left := lives_left()
+	var caption := "Your boat sank"
+	if not game_over:
+		caption += "  ·  %d %s left" % [left, "life" if left == 1 else "lives"]
+		_restart_pending = true
+	_heart_break.play(caption)
+
+
+## Level 3's first whirlpool: a short two-line tip beside it, gone after a reading time. It never
+## stops the game; it sits on the side of the whirlpool that keeps it clear of every survivor.
+func _show_whirlpool_tip() -> void:
+	_hide_whirlpool_tip()
+	var first: Whirlpool = manager.whirlpools[0]
+	_whirlpool_tip = PanelContainer.new()
+	_whirlpool_tip.name = "WhirlpoolTip"
+	_whirlpool_tip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var border := _style(OVERLAY, GOLD, 8)
+	border.set_border_width_all(2)
+	border.content_margin_left = 14
+	border.content_margin_right = 14
+	border.content_margin_top = 6
+	border.content_margin_bottom = 7
+	_whirlpool_tip.add_theme_stylebox_override("panel", border)
+	var lines := VBoxContainer.new()
+	lines.add_theme_constant_override("separation", 2)
+	lines.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_whirlpool_tip.add_child(lines)
+	var title := _label(WHIRLPOOL_TIP_TITLE, 15, GOLD)
+	title.name = "WhirlpoolTipTitle"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lines.add_child(title)
+	var note := _label(WHIRLPOOL_TIP_NOTE, 13, TEXT)
+	note.name = "WhirlpoolTipNote"
+	note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lines.add_child(note)
+	_tour_layer.add_child(_whirlpool_tip)
+	_whirlpool_tip.reset_size()
+	_whirlpool_tip.position = _whirlpool_tip_spot(first.global_position, first.outer_radius(), _whirlpool_tip.get_combined_minimum_size())
+	_whirlpool_tip_time = reading_seconds(WHIRLPOOL_TIP_TITLE + " " + WHIRLPOOL_TIP_NOTE)
+
+
+## Where the Level 3 tip goes: beside the whirlpool (below, above, right, left, the four diagonals,
+## then below and above slid sideways), on the chart, and over as little as possible of the whirlpool's eye, the lighthouse
+## island, the harbor and the survivors. The first spot that covers none of them wins; otherwise the
+## one that covers the least.
+func _whirlpool_tip_spot(centre: Vector2, radius: float, size: Vector2) -> Vector2:
+	var chart := Rect2(SEA_RECT.position + Vector2(6, 66), SEA_RECT.size - Vector2(12, 72))
+	var gap := 8.0
+	var near := radius * 0.7
+	var spots := [
+		Vector2(centre.x - size.x * 0.5, centre.y + radius + gap),
+		Vector2(centre.x - size.x * 0.5, centre.y - radius - gap - size.y),
+		Vector2(centre.x + radius + gap, centre.y - size.y * 0.5),
+		Vector2(centre.x - radius - gap - size.x, centre.y - size.y * 0.5),
+		Vector2(centre.x + near, centre.y + near),
+		Vector2(centre.x - near - size.x, centre.y + near),
+		Vector2(centre.x + near, centre.y - near - size.y),
+		Vector2(centre.x - near - size.x, centre.y - near - size.y),
+	]
+	for shift in [-0.4, 0.4]: # Below and above again, slid sideways by 40% of the tip's width.
+		spots.append(Vector2(centre.x - size.x * (0.5 + shift), centre.y + radius + gap))
+		spots.append(Vector2(centre.x - size.x * (0.5 + shift), centre.y - radius - gap - size.y))
+	var eye := Rect2(centre - Vector2(radius, radius) * 0.7, Vector2(radius, radius) * 1.4)
+	var blocked: Array[Rect2] = [lighthouse.label_rect().grow(6.0), lighthouse.art_rect(), Rect2(harbor.global_position - Vector2(80, 80), Vector2(200, 160))]
+	var weights: Array[float] = [1.0, 1.0, 1.0]
+	for person in manager.survivors:
+		blocked.append(Rect2(person.global_position - Vector2(44, 30), Vector2(88, 66)))
+		weights.append(1.0 if person.visible else 0.2) # One not yet found is not drawn: less to hide.
+	var best := Vector2(chart.position.x, chart.position.y)
+	var best_cover := INF
+	for spot: Vector2 in spots:
+		var clamped := Vector2(clampf(spot.x, chart.position.x, chart.end.x - size.x), clampf(spot.y, chart.position.y, chart.end.y - size.y))
+		var rect := Rect2(clamped, size)
+		var cover := rect.intersection(eye).get_area() * 4.0 # The eye matters most: it must stay visible.
+		for index in range(blocked.size()):
+			cover += rect.intersection(blocked[index]).get_area() * weights[index]
+		if cover < best_cover:
+			best_cover = cover
+			best = clamped
+		if cover == 0.0:
+			break
+	return best
+
+
+func _advance_whirlpool_tip(delta: float) -> void:
+	if _whirlpool_tip == null:
+		return
+	if not _paused and not _heart_freeze and not _showcase_active:
+		_whirlpool_tip_time = maxf(_whirlpool_tip_time - delta, 0.0)
+	_whirlpool_tip.modulate.a = clampf(_whirlpool_tip_time / BANNER_FADE_SECONDS, 0.0, 1.0)
+	if _whirlpool_tip_time <= 0.0:
+		_hide_whirlpool_tip()
+
+
+func _hide_whirlpool_tip() -> void:
+	if _whirlpool_tip != null and is_instance_valid(_whirlpool_tip):
+		_tour_layer.remove_child(_whirlpool_tip)
+		_whirlpool_tip.queue_free()
+	_whirlpool_tip = null
+	_whirlpool_tip_time = 0.0
 
 
 func _on_survivor_spotted(_survivor: Survivor) -> void:
@@ -1841,6 +1986,14 @@ func _build_showcase() -> void:
 
 ## The boat has its controls: show what was bought since the last level (once), then the tour.
 func _on_boat_ready() -> void:
+	# Level 3's whirlpool tip comes once the boat can move, when it is about to matter.
+	if manager.level.whirlpool_intro and not manager.whirlpools.is_empty() and not _restarted_after_accident and manager.round_active:
+		_show_whirlpool_tip()
+	elif _restarted_after_accident and not manager.whirlpools.is_empty():
+		# After a sinking: a one-line reminder once the boat is back, after the boat's own start line
+		# (deferred), so it is the one left on the status line.
+		var left := lives_left()
+		_on_notification.call_deferred("Steer away from the whirlpools before you reach the dark center  ·  %d %s left." % [left, "life" if left == 1 else "lives"], "warning")
 	_showcase_queue.assign(manager.economy.unshown)
 	manager.economy.unshown.clear()
 	if _showcase_queue.is_empty():
@@ -2103,6 +2256,8 @@ func _shade_world_for_night() -> void:
 	$World/Rocks.modulate = shade
 	harbor.modulate = Color.WHITE.lerp(shade, 0.6)
 	lighthouse.art_tint = shade
+	# Whirlpools darken less than the rocks: they must stay readable without the beam.
+	manager.whirlpool_root.modulate = Color.WHITE.lerp(shade, 0.45)
 
 
 func _build_title_card() -> void:

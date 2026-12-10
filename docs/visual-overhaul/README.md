@@ -1,6 +1,6 @@
 # Visual overhaul, Phase 1: the designer's artwork in the game
 
-Phase 1 puts the designer's artwork into the game. It changes no gameplay rules, difficulty, timers, prices or collisions. Whirlpools (Phase 2), engine damage (Phase 3) and oxygen rebalancing (Phase 4) are not active.
+Phase 1 puts the designer's artwork into the game. It changes no gameplay rules, difficulty, timers, prices or collisions. Whirlpools (Phase 2), engine damage (Phase 3) and oxygen rebalancing (Phase 4) were not active in Phase 1. Phase 2 has since added the whirlpools (see TESTING.md).
 
 - **Source files:** the two archives "One Last LIght.rar" and "One Last LIght_ Additional.rar", copied unchanged to `art_source/`. That folder has a `.gdignore`, so Godot neither imports it nor exports it.
 - **Runtime textures:** `assets/art/`, made by `python tools/import_art.py <main folder> <additional folder>`. The script trims each image to its visible pixels plus a 2 px margin, at the source resolution. Where it splits an image or removes a background fill, it says so in its comments. It writes each crop's position on the 1920 × 1080 design canvas to `art_source/metrics.json`. `scripts/game_art.gd` uses those numbers, scaled by 0.6, to place each picture where the design has it on the 1152 × 648 screen.
@@ -35,7 +35,7 @@ Phase 1 puts the designer's artwork into the game. It changes no gameplay rules,
 | Level-page/Levels-Page.png, Level-Complete-Page/Level-Complete-page.png | (sampled) | The dark shade, panel, card and button colours, radii and borders in `GameArt`. They also set the layout: level map margins and card size, the 720 px results panel, the 149 × 32 buttons. |
 | Game-Page.png, Levels-page.png, Level-Complete-page.png | (references only) | Comparison targets, see `reference_vs_game_*.jpg`. Never shown in the game. |
 | Additional/Oxygen-Tank.png | ui/oxygen_tank.png | The Oxygen Boost button, its shop card and the boost question |
-| Additional/HUrricane01.png, HUrricane02.png | hazards/whirlpool_01.png, whirlpool_02.png | **Reserved for Phase 2.** Imported and cropped, but nothing draws or loads them. `GameArt.RESERVED_WHIRLPOOLS` only records their paths. |
+| Additional/HUrricane01.png, HUrricane02.png | hazards/whirlpool_01.png, whirlpool_02.png | **Used since Phase 2** by `scripts/whirlpool.gd`: HUrricane02 is the outer streaks and HUrricane01 the faster inner body (`GameArt.WHIRLPOOL_STREAKS`, `GameArt.WHIRLPOOL_BODY`, with their eye centres and radii). Mipmaps are on, because they are drawn smaller than their source. |
 | Font/AribauRoundedTrial | (not included) | Its name table points to the emtype trial EULA (evaluation only). A trial font must not ship in a distributable game, so the game keeps Godot's default font. Buying the full licence would allow it to be added later. |
 
 ## Remaining differences from the design pages

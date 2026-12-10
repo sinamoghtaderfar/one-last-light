@@ -20,6 +20,12 @@ func _init(planner: RoutePlanner, gate: Vector2) -> void:
 	harbor_gate = gate
 
 
+## The whirlpools of this attempt: routes keep out of them (see WhirlpoolLayout.route_keep_out).
+func set_keep_out(circles: Array) -> void:
+	routes.set_keep_out(circles)
+	_cache.clear()
+
+
 ## Route length in pixels between two points, from the real collision-aware route.
 func distance(a: Vector2, b: Vector2) -> float:
 	var key := "%d,%d>%d,%d" % [roundi(a.x), roundi(a.y), roundi(b.x), roundi(b.y)]

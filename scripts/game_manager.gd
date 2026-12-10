@@ -30,10 +30,23 @@ signal last_signal_raised(survivor: Survivor)
 ## The Rescue Dinghy took a survivor aboard / landed them at the harbor.
 signal dinghy_pickup(survivor: Survivor)
 signal dinghy_delivered(survivor: Survivor)
+## The boat's centre reached a whirlpool's core: the attempt stops and the boat starts to sink.
+signal boat_sinking(whirlpool: Whirlpool)
+## The boat is under: one life is gone. game_over: that was the last one (result is BOAT_SUNK and
+## round_ended follows); otherwise the game restarts the level with the lives that are left.
+signal boat_sank(game_over: bool)
 
-enum Result { NONE, VICTORY, SURVIVOR_LOST, TIME_RAN_OUT }
+enum Result { NONE, VICTORY, SURVIVOR_LOST, TIME_RAN_OUT, BOAT_SUNK }
 
 const SURVIVOR_SCENE := preload("res://scenes/survivor.tscn")
+const WHIRLPOOL_SCENE := preload("res://scenes/whirlpool.tscn")
+## Random survivor layouts tried per attempt, and whirlpool draws around each, before the level's
+## verified fallback spots are used.
+const SURVIVOR_TRIES := 8
+const WHIRLPOOL_TRIES := 16
+## A whirlpool may lengthen the route to a survivor to at most this share of the route among the
+## rocks alone (or SurvivorLayout.DETOUR × the straight line, which the air budgets already allow).
+const WHIRLPOOL_DETOUR := 1.15
 
 @export var economy: RescueEconomy = RescueEconomy.new()
 @export var levels: Array[LevelDefinition] = [
@@ -58,6 +71,21 @@ var harbor: Harbor
 var survivor_root: Node2D
 var dinghy: RescueDinghy
 var survivors: Array[Survivor] = []
+## The level's whirlpools (Levels 3-10), built once per level and moved for every attempt.
+var whirlpools: Array[Whirlpool] = []
+var whirlpool_root: Node2D
+var whirlpool_layout: WhirlpoolLayout
+## Where this attempt's whirlpools came from: "random" (all of them, the normal case), "reduced"
+## (random survivors, but only as many whirlpools as fit fairly), "fallback" (the level file's
+## survivors and its verified whirlpool spots, only when no random survivor layout fits at all).
+var hazard_layout_source: String = ""
+## Boats lost to whirlpools since the level was chosen. Each costs a life, and the count survives
+## the automatic restarts. It is back at zero after a manual retry, a new level or the level map.
+var accidents: int = 0
+## The boat is going under (between boat_sinking and boat_sank).
+var sinking: bool = false
+var _hazard_routes: RoutePlanner
+var _rock_routes: RoutePlanner
 var clock := LevelClock.new()
 var level_index: int = 0
 var level: LevelDefinition
@@ -115,10 +143,27 @@ func configure(player: RescueBoat, beacon: Lighthouse, dock: Harbor, spawn_root:
 	harbor = dock
 	survivor_root = spawn_root
 	layout = SurvivorLayout.new(spawn_root.get_parent())
+	whirlpool_layout = WhirlpoolLayout.new(layout)
+	var world := spawn_root.get_parent() as Node2D
+	# World/SeaClip clips the whirlpools to the chart (SurvivorLayout.SEA): one near an edge has its
+	# outer streaks pass under the chart's border, not over the dimmed water around it.
+	whirlpool_root = world.get_node_or_null("SeaClip/Whirlpools") as Node2D
+	if whirlpool_root == null:
+		whirlpool_root = Node2D.new()
+		whirlpool_root.name = "Whirlpools"
+		world.add_child(whirlpool_root)
 	var hull := (boat.get_node("CollisionShape2D") as CollisionShape2D).shape as CircleShape2D
+	_hazard_routes = RoutePlanner.new(boat, world, hull.radius, 10.0)
+	_rock_routes = RoutePlanner.new(boat, world, hull.radius, 10.0)
+	if not boat.sank.is_connected(_on_boat_sank):
+		boat.sank.connect(_on_boat_sank)
 	dinghy = RescueDinghy.new()
 	spawn_root.get_parent().add_child(dinghy)
-	dinghy.setup(harbor.global_position + DINGHY_DOCK_OFFSET, harbor.global_position, RoutePlanner.new(boat, spawn_root.get_parent(), hull.radius * 0.6, 6.0))
+	# The planner checks every segment with the boat's own collision shape, so its waypoints must be
+	# sized for that hull. With a smaller radius every waypoint beside a rock failed that check, the
+	# graph stayed almost empty, and the dinghy sailed straight through rocks (and would through
+	# whirlpools).
+	dinghy.setup(harbor.global_position + DINGHY_DOCK_OFFSET, harbor.global_position, RoutePlanner.new(boat, world, hull.radius, 6.0))
 	dinghy.survivor_taken.connect(_on_dinghy_pickup)
 	dinghy.survivor_landed.connect(_on_dinghy_delivered)
 	economy.reset_campaign()
@@ -132,6 +177,9 @@ func load_level(index: int) -> void:
 	level = levels[level_index]
 	round_active = false
 	_clear_survivors()
+	_build_whirlpools()
+	accidents = 0
+	sinking = false
 	for spec in level.survivors:
 		var person := SURVIVOR_SCENE.instantiate() as Survivor
 		person.name = "Survivor%02d" % spec.survivor_id
@@ -161,12 +209,41 @@ func load_level(index: int) -> void:
 	state_changed.emit()
 
 
+## Exactly this level's whirlpools, at its fallback spots until an attempt places them.
+func _build_whirlpools() -> void:
+	for whirlpool in whirlpools:
+		if is_instance_valid(whirlpool):
+			whirlpool_root.remove_child(whirlpool)
+			whirlpool.queue_free()
+	whirlpools.clear()
+	for index in range(level.whirlpool_count):
+		var whirlpool := WHIRLPOOL_SCENE.instantiate() as Whirlpool
+		whirlpool.name = "Whirlpool%d" % (index + 1)
+		whirlpool.strength = level.whirlpool_strength
+		if index < level.whirlpool_fallback.size():
+			whirlpool.position = level.whirlpool_fallback[index]
+		whirlpool_root.add_child(whirlpool)
+		whirlpools.append(whirlpool)
+	boat.whirlpools = whirlpools
+
+
 func _clear_survivors() -> void:
 	for person in survivors:
 		if is_instance_valid(person):
 			survivor_root.remove_child(person) # Gone from the tree at once, so nothing counts it twice.
 			person.queue_free()
 	survivors.clear()
+
+
+## The core check runs with the boat's physics: once the boat's centre is in an eye, it sinks.
+func _physics_process(_delta: float) -> void:
+	var afloat := round_active and not sinking and boat.controls_enabled and boat.visible
+	for whirlpool in whirlpools:
+		var active := afloat and whirlpool.visible
+		whirlpool.pulling = active and whirlpool.in_pull(boat.global_position)
+		if active and whirlpool.in_core(boat.global_position):
+			_start_sinking(whirlpool)
+			return
 
 
 func _process(delta: float) -> void:
@@ -196,7 +273,12 @@ func start_round() -> void:
 ## Resets the current level to its launch state with every gameplay system still stopped: clock at
 ## full time, oxygen full, the boat at the harbor, and the beam facing the harbor. Upgrades and the
 ## banked stars are untouched; stars from an unfinished attempt are dropped.
-func prepare_round() -> void:
+## after_accident: the automatic restart after the boat sank, which keeps the lives already lost.
+## Every other call (a manual retry, a new level) starts with all the level's lives.
+func prepare_round(after_accident: bool = false) -> void:
+	if not after_accident:
+		accidents = 0
+	sinking = false
 	round_active = false
 	result = Result.NONE
 	delivered_count = 0
@@ -211,12 +293,13 @@ func prepare_round() -> void:
 	boat.reset_boat(boat_spawn)
 	_apply_darkness(level.darkness_at(0.0))
 	apply_upgrades()
-	_scatter_survivors()
+	_lay_out_attempt()
 	for index in range(survivors.size()):
 		survivors[index].reset_survivor()
 		if level.survivors[index].last_signal:
 			survivors[index].set_dormant()
 	dinghy.reset()
+	dinghy.router.set_keep_out(WhirlpoolLayout.route_keep_out(active_whirlpools()))
 	if dinghy.enabled:
 		dinghy.router.warm_up()
 	lighthouse.point_at(harbor.global_position)
@@ -297,7 +380,17 @@ func revealed_total() -> int:
 
 ## Deliveries needed to win among the survivors revealed so far (the HUD's gold tick).
 func revealed_required() -> int:
-	return maxi(revealed_total() - level.allowed_losses, 0)
+	return maxi(revealed_total() - allowed_losses_left(), 0)
+
+
+## Lives left in this attempt: the level's lives, less the drowned survivors and the sunken boats.
+func lives_left() -> int:
+	return maxi(level.lives() - lost_count - accidents, 0) if level != null else 0
+
+
+## Survivors that may still drown before the level is lost (a sunken boat used one up).
+func allowed_losses_left() -> int:
+	return maxi(level.allowed_losses - accidents, 0)
 
 
 ## Survivors aboard the boat or the dinghy (safe, not delivered yet).
@@ -320,19 +413,123 @@ func context_hint() -> String:
 
 ## --- Campaign flow -------------------------------------------------------------------------
 
-## A fresh random layout for this attempt; the level file's layout if none fits (or randomising is off).
-func _scatter_survivors() -> void:
-	var specs := level.survivors
-	var pairs: Array = []
+## This attempt's whirlpools and survivors. Without whirlpools: a fresh random survivor layout, or
+## the level file's if none fits (or randomising is off), exactly as before whirlpools existed.
+## With whirlpools: the survivors are drawn exactly as without them, then the whirlpools are placed
+## around them (WhirlpoolLayout, which keeps them out of every pull), and the pair is kept only if
+## every survivor can still be reached without a long detour (whirlpool_layout_fair). That is tried
+## SURVIVOR_TRIES × WHIRLPOOL_TRIES times at most. If no draw fits every whirlpool, the best fair
+## draw with fewer is used (the others sit this attempt out, hidden and without pull), so the
+## survivors keep their fitted air. Only if no random survivor layout fits at all (as without
+## whirlpools) do the level file's survivors and the level's verified fallback spots come in.
+func _lay_out_attempt() -> void:
+	if whirlpools.is_empty():
+		hazard_layout_source = ""
+		_scatter_survivors(_random_pairs())
+		return
 	if randomize_layouts:
-		var budgets: Array = []
-		for spec in specs:
-			budgets.append(spec.oxygen_seconds)
-		var wait := WAIT_MOUSE_SECONDS + level.boat_delay_after_mouse + WAIT_SAIL_IN_SECONDS if level.boat_waits_for_mouse else 0.0
-		pairs = layout.generate(budgets, harbor.global_position, lighthouse.global_position, boat.base_speed, wait, level.show_mouse_cue, layout_options())
-		if pairs.size() != specs.size():
+		var gap := whirlpools[0].outer_radius() + WhirlpoolLayout.SURVIVOR_MARGIN
+		var best_pairs: Array = []
+		var best_spots: Array = []
+		for attempt in range(SURVIVOR_TRIES):
+			var pairs := _random_pairs()
+			if pairs.size() != level.survivors.size():
+				break # Even the survivors do not fit: the level file's layout, as without whirlpools.
+			var positions: Array = []
+			for pair: Dictionary in pairs:
+				positions.append(pair["position"])
+			if best_pairs.is_empty():
+				best_pairs = pairs # With no whirlpool at all these survivors are fair by construction.
+			for draw in range(WHIRLPOOL_TRIES):
+				var spots := whirlpool_layout.place(whirlpools.size(), harbor.global_position, positions, gap)
+				if spots.size() <= best_spots.size() and spots.size() < whirlpools.size():
+					continue
+				_set_whirlpool_spots(spots)
+				if whirlpool_layout_fair(positions):
+					if spots.size() == whirlpools.size():
+						hazard_layout_source = "random"
+						_scatter_survivors(pairs)
+						return
+					best_pairs = pairs
+					best_spots = spots
+		if not best_pairs.is_empty():
+			push_warning("Level %d: only %d of %d whirlpools fit fairly this attempt." % [level.level_number, best_spots.size(), whirlpools.size()])
+			hazard_layout_source = "reduced"
+			_set_whirlpool_spots(best_spots)
+			_scatter_survivors(best_pairs)
+			return
+		push_warning("Level %d: no random layout satisfied every rule; using the level file's layout and whirlpool spots." % level.level_number)
+	hazard_layout_source = "fallback"
+	_set_whirlpool_spots(Array(level.whirlpool_fallback))
+	_scatter_survivors([])
+
+
+## The first spots.size() whirlpools go there and are active; any others sit this attempt out.
+func _set_whirlpool_spots(spots: Array) -> void:
+	for index in range(whirlpools.size()):
+		var active := index < spots.size()
+		whirlpools[index].visible = active
+		if active:
+			whirlpools[index].position = spots[index]
+
+
+## The whirlpools taking part in this attempt (all of them unless a layout had to leave some out).
+func active_whirlpools() -> Array[Whirlpool]:
+	var active: Array[Whirlpool] = []
+	for whirlpool in whirlpools:
+		if whirlpool.visible:
+			active.append(whirlpool)
+	return active
+
+
+## True if, with the whirlpools where they are now, every point can be reached from the boat's berth
+## by a route that keeps clear of each pull, and that route is at most WHIRLPOOL_DETOUR times the
+## route among the rocks alone (or within the DETOUR the air budgets already allow for).
+func whirlpool_layout_fair(points: Array) -> bool:
+	_hazard_routes.set_keep_out(WhirlpoolLayout.route_keep_out(active_whirlpools()))
+	for point: Vector2 in points:
+		var around := _route_length(_hazard_routes, boat_spawn, point)
+		if around < 0.0:
+			return false
+		var among_rocks := maxf(_route_length(_rock_routes, boat_spawn, point), 0.0)
+		if around > maxf(among_rocks * WHIRLPOOL_DETOUR, boat_spawn.distance_to(point) * SurvivorLayout.DETOUR):
+			return false
+	return true
+
+
+## Length of the route from a to b, or -1 if there is none.
+static func _route_length(routes: RoutePlanner, a: Vector2, b: Vector2) -> float:
+	var path := routes.route(a, b)
+	if path.is_empty() or not path[path.size() - 1].is_equal_approx(b):
+		return -1.0
+	var length := 0.0
+	var at := a
+	for point in path:
+		length += at.distance_to(point)
+		at = point
+	return length
+
+
+## A random survivor layout for this attempt (clear of the whirlpools), or [] if none fits.
+func _random_pairs() -> Array:
+	if not randomize_layouts:
+		return []
+	var specs := level.survivors
+	var budgets: Array = []
+	for spec in specs:
+		budgets.append(spec.oxygen_seconds)
+	var wait := WAIT_MOUSE_SECONDS + level.boat_delay_after_mouse + WAIT_SAIL_IN_SECONDS if level.boat_waits_for_mouse else 0.0
+	var pairs := layout.generate(budgets, harbor.global_position, lighthouse.global_position, boat.base_speed, wait, level.show_mouse_cue, layout_options())
+	if pairs.size() != specs.size():
+		if whirlpools.is_empty():
 			push_warning("Level %d: no random layout satisfied every rule; using the level file's layout." % level.level_number)
-			pairs = []
+		return []
+	return pairs
+
+
+## Puts the survivors on the given layout, or on the level file's spots if it is empty.
+func _scatter_survivors(pairs: Array) -> void:
+	var specs := level.survivors
 	for index in range(survivors.size()):
 		if index < pairs.size():
 			survivors[index].configure(pairs[index]["position"], pairs[index]["oxygen"])
@@ -446,8 +643,8 @@ func shop_unlocked() -> bool:
 ## The shop is open between levels: after a won level and on the level map. Never during a level,
 ## its countdown, on the GAME LOST screen or on the campaign summary.
 func can_shop() -> bool:
-	return shop_unlocked() and not round_active and not countdown_pending and not campaign_complete \
-		and result != Result.SURVIVOR_LOST and result != Result.TIME_RAN_OUT
+	return shop_unlocked() and not round_active and not countdown_pending and not campaign_complete and not sinking \
+		and result != Result.SURVIVOR_LOST and result != Result.TIME_RAN_OUT and result != Result.BOAT_SUNK
 
 
 func shop_status(id: String) -> String:
@@ -567,7 +764,7 @@ func restart_campaign() -> void:
 func _check_round_completion() -> void:
 	if not round_active:
 		return
-	if lost_count > level.allowed_losses:
+	if lost_count + accidents > level.allowed_losses:
 		_end_round(Result.SURVIVOR_LOST)
 	elif delivered_count + lost_count == survivors.size() and delivered_count >= level.required_deliveries():
 		_end_round(Result.VICTORY)
@@ -609,6 +806,40 @@ func _set_running(running: bool) -> void:
 		dinghy.queue_redraw()
 	for survivor in survivors:
 		survivor.set_process(running)
+
+
+## --- Whirlpool accidents -----------------------------------------------------------------------
+## The boat reached an eye. The attempt stops at once (no oxygen, clock, beam or dinghy runs while it
+## sinks) and the boat goes under. Survivors aboard are not drowned: the restart puts everyone
+## back in the water, so no survivor_lost is ever emitted for them.
+func _start_sinking(whirlpool: Whirlpool) -> void:
+	if sinking or not round_active:
+		return
+	sinking = true
+	_set_running(false)
+	boat.start_sinking(whirlpool.global_position)
+	for each in whirlpools:
+		each.pulling = false
+	notification.emit("The whirlpool pulled your boat under!", "danger")
+	boat_sinking.emit(whirlpool)
+	state_changed.emit()
+
+
+## The sinking animation ended: exactly one life is gone. With none left the level is lost (the
+## GAME LOST screen); otherwise the game restarts the level (prepare_round(true)).
+func _on_boat_sank() -> void:
+	if not sinking:
+		return
+	sinking = false
+	accidents += 1
+	var game_over := lost_count + accidents > level.allowed_losses
+	if game_over:
+		result = Result.BOAT_SUNK
+		countdown_pending = false
+	state_changed.emit()
+	boat_sank.emit(game_over)
+	if game_over:
+		round_ended.emit()
 
 
 func _on_survivor_discovered(survivor: Survivor) -> void:

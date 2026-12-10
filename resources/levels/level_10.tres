@@ -71,3 +71,6 @@ min_spacing = 145.0
 search_seconds = 3.0
 air_order = 1
 reward_scale = 1.5
+whirlpool_count = 3
+whirlpool_fallback = PackedVector2Array(850, 205, 530, 225, 300, 485)
+whirlpool_strength = 0.9
