@@ -343,6 +343,16 @@ Mutation checks for this change: 22 one-line breaks in a throwaway copy, all cau
 | Bottom row no longer centred | progression | fails (1) |
 | Long stamps wrap inside "MAX LEVEL" again | progression | fails (3) |
 
+## Visual overhaul, Phase 1 (designer artwork)
+
+Branch `feature/visual-overhaul-phase-1`, based on `origin/main` at `51048f3`. The asset map, the reserved assets and the remaining differences from the design are in `docs/visual-overhaul/README.md`.
+
+**What changed:** only drawing code and styles. No collision shape, speed, timer, threshold, price, unlock rule or level layout changed, and no test was loosened. One layout failure turned up during the work and was fixed in the game code, not in the test: a 2 px yellow border made the active shop card 2 px taller than the others (`progression_suite.gd` checks equal card heights). The active card now uses a 1 px yellow border.
+
+**Real-window review (1152 × 648):** `tests/tools/capture_visuals.gd` drives the game's own API to reach 22 states and saves each one: the level map fresh and with records, the briefing, Level 1 play, the boat at 1, 2 and 3 seats, beam tiers 0, 1 and 2, survivors at normal, warning and critical air, a life lost, Level 1 results with two stars, the results with SHOP UNLOCKED, the shop tour, the shop, pause, failure, the boost question, a night level with the dinghy, the countdown and the campaign summary. The same script was run on a scratch checkout of `origin/main` to get the "before" pictures. All 22 pairs were inspected. The three design pages were compared side by side with the game: Game-Page with Level 1, Levels-page with the map, Level-Complete-page with the results. The images are in `docs/visual-overhaul/`.
+
+**Web export:** `--export-release "Web"` returned exit 0 (index.pck 1.18 MB). The build was served locally and opened in the desktop app's built-in Chromium (WebGL 2, Compatibility). The level map, the briefing, Level 1 with the island, tower, beam, rocks, harbor ring and dock, and a discovered survivor with its AIR bar all rendered, with no console errors. The pck contains the new textures and none of `art_source/`, `tools/` or the trial font. It also contains the two reserved whirlpool textures (about 65 KB of PNG), which nothing loads. The Web preset's exclude filter is empty, unlike the Windows preset's, so `tests/` also ends up in the Web pck. That was true before this branch, and the preset was left unchanged.
+
 ## Results (final run)
 
 | Run | Before the campaign work | After the campaign and shop tour | Before the tiered shop | Now | Time |
