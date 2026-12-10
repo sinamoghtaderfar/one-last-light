@@ -62,6 +62,17 @@ enum AirOrder {
 ## Extra seconds per trip the air budgets allow for searching (dark levels).
 @export_range(0.0, 20.0) var search_seconds: float = 0.0
 
+@export_group("Whirlpools")
+## Whirlpools in this level (none in Levels 1-2). Each attempt places them at random under the
+## safety rules of WhirlpoolLayout; whirlpool_fallback is used only if no random layout fits.
+@export_range(0, 6) var whirlpool_count: int = 0
+## Multiplier on every whirlpool's current in this level (Whirlpool.strength).
+@export_range(0.0, 2.0) var whirlpool_strength: float = 1.0
+## Verified spots used if the random placement cannot satisfy every rule (balance-tested).
+@export var whirlpool_fallback: PackedVector2Array = PackedVector2Array()
+## The level that introduces whirlpools explains them in a banner when play starts.
+@export var whirlpool_intro: bool = false
+
 @export_group("Reward")
 ## Light Points multiplier for this level's stars (harder levels pay more). Replays still pay only
 ## for stars not earned before.

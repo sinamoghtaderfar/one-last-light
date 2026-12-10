@@ -69,6 +69,14 @@ func aim_at(point: Vector2, delta: float) -> void:
 
 ## The island art in global coordinates: captions and hints drawn on the chart keep off it. (The
 ## island used to carry a LIGHTHOUSE label; the illustrated tower now says what it is.)
+## The island and tower artwork as drawn, in global coordinates (for keeping overlays off it).
+func art_rect() -> Rect2:
+	var scale := GameArt.ISLAND_SCALE
+	var island := Rect2((GameArt.ISLAND_POS - GameArt.ISLAND_CENTER) * scale, GameArt.ISLAND.get_size() * scale)
+	var tower := Rect2((GameArt.TOWER_POS - GameArt.ISLAND_CENTER) * scale, GameArt.TOWER.get_size() * scale)
+	return get_global_transform() * island.merge(tower)
+
+
 func label_rect() -> Rect2:
 	var scale := GameArt.ISLAND_SCALE
 	var top_left := (Vector2(836, 502) - GameArt.ISLAND_CENTER) * scale
