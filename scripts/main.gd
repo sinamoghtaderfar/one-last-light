@@ -89,6 +89,10 @@ var _points_badge: PointsBadge
 var _context: Label
 var _notice: Label
 var _round_label: Label
+## The header's "ONE LAST LIGHT" title; while the engine is damaged (Levels 8-10) the header shows
+## _engine_label ("ENGINE 75%") in its place, so the indicator never covers the chart.
+var _title_label: Label
+var _engine_label: Label
 var _menu: Control
 var _menu_box: VBoxContainer
 var _hearts: Array[LifeHeart] = []
@@ -130,6 +134,11 @@ var _restarted_after_accident: bool = false
 ## The first-whirlpool tip (Level 3): its panel and the seconds it has left.
 var _whirlpool_tip: PanelContainer
 var _whirlpool_tip_time: float = 0.0
+## The tip found no free spot yet and waits (see _whirlpool_tip_spot); tried again every half second.
+var _whirlpool_tip_deferred: bool = false
+var _whirlpool_tip_retry: float = 0.0
+## How often the tip had to wait this session (tests expect none).
+var whirlpool_tip_deferrals: int = 0
 ## Level 1 guided tour and the first-sighting warning.
 var _tour_layer: CanvasLayer
 var _tour: TourOverlay
@@ -210,6 +219,11 @@ func _ready() -> void:
 	manager.dinghy_delivered.connect(_on_dinghy_delivered)
 	manager.boat_sinking.connect(_on_boat_sinking)
 	manager.boat_sank.connect(_on_boat_sank)
+	manager.engine_damaged.connect(_on_engine_damaged)
+	var sail_in := PackedVector2Array()
+	for step in range(25):
+		sail_in.append(_arrival_position(step / 24.0))
+	manager.arrival_path = sail_in # Random rocks keep clear of the boat's sail-in.
 	manager.configure(boat, lighthouse, harbor, $World/Survivors)
 	_flares = DistressFlares.new()
 	_flares.manager = manager
@@ -312,6 +326,12 @@ func _build_hud() -> void:
 	var title := _label("ONE LAST LIGHT", 12, MUTED)
 	title.position = Vector2(292, 19)
 	top.add_child(title)
+	_title_label = title
+	_engine_label = _label("ENGINE 75%", 13, Color("ff9a5c"))
+	_engine_label.name = "EngineStatus"
+	_engine_label.position = Vector2(292, 18)
+	_engine_label.visible = false
+	top.add_child(_engine_label)
 	_round_label = _label("LEVEL 1", 14, TEXT)
 	_round_label.name = "LevelLabel"
 	_round_label.position = Vector2(780, 17)
@@ -412,6 +432,13 @@ func _refresh_hud() -> void:
 	if hover != "":
 		_context.text = hover
 	_round_label.text = "LEVEL %d" % manager.level_number
+	var damaged := boat.engine_damaged and (manager.round_active or manager.sinking)
+	_engine_label.visible = damaged
+	_title_label.visible = not damaged
+	if damaged:
+		_engine_label.text = "ENGINE %d%%" % roundi(boat.damage_speed_multiplier * 100.0)
+		# A slow, soft pulse (no movement), so the header reads as a warning without flashing.
+		_engine_label.modulate.a = 0.7 + 0.3 * absf(sin(Time.get_ticks_msec() / 450.0))
 	if _boost_button != null:
 		_boost_button.visible = manager.boost_armed and (manager.round_active or _intro_active)
 
@@ -1708,16 +1735,30 @@ func _show_whirlpool_tip() -> void:
 	lines.add_child(note)
 	_tour_layer.add_child(_whirlpool_tip)
 	_whirlpool_tip.reset_size()
-	_whirlpool_tip.position = _whirlpool_tip_spot(first.global_position, first.outer_radius(), _whirlpool_tip.get_combined_minimum_size())
+	var spot := _whirlpool_tip_spot(first.global_position, first.outer_radius(), _whirlpool_tip.get_combined_minimum_size())
 	_whirlpool_tip_time = reading_seconds(WHIRLPOOL_TIP_TITLE + " " + WHIRLPOOL_TIP_NOTE)
+	if spot == Vector2.INF:
+		# Nowhere on the chart is free of everything it must not cover (never seen in testing): wait
+		# and try again shortly, instead of covering a survivor or the island.
+		_whirlpool_tip.visible = false
+		_whirlpool_tip_deferred = true
+		whirlpool_tip_deferrals += 1
+		return
+	_whirlpool_tip.position = spot
+	_whirlpool_tip_deferred = false
+	_whirlpool_tip.visible = true
 
 
-## Where the Level 3 tip goes: beside the whirlpool (below, above, right, left, the four diagonals,
-## then below and above slid sideways), on the chart, and over as little as possible of the whirlpool's eye, the lighthouse
-## island, the harbor and the survivors. The first spot that covers none of them wins; otherwise the
-## one that covers the least.
+## Where the Level 3 tip goes. Its whole painted panel (border included) must cover none of:
+## any survivor's painted area (whirlpool_tip_blocked: swimmer, AIR bar and text, red ring, oxygen
+## pulse; found or not yet, since one may be found while the tip is up), the whirlpool's eye, the
+## island and tower art and the lighthouse label, the harbor (ring, dock, sign), the HUD panels that
+## are up and the strip where the gold banner appears, and it stays on the chart. Of the free spots
+## the one nearest the whirlpool wins: first the twelve beside it (below, above, right, left, the
+## diagonals, below and above slid sideways), then a scan of the whole chart; rocks are covered
+## only if no free spot avoids them. Vector2.INF if nothing is free (the tip then waits).
 func _whirlpool_tip_spot(centre: Vector2, radius: float, size: Vector2) -> Vector2:
-	var chart := Rect2(SEA_RECT.position + Vector2(6, 66), SEA_RECT.size - Vector2(12, 72))
+	var chart := whirlpool_tip_chart()
 	var gap := 8.0
 	var near := radius * 0.7
 	var spots := [
@@ -1733,30 +1774,75 @@ func _whirlpool_tip_spot(centre: Vector2, radius: float, size: Vector2) -> Vecto
 	for shift in [-0.4, 0.4]: # Below and above again, slid sideways by 40% of the tip's width.
 		spots.append(Vector2(centre.x - size.x * (0.5 + shift), centre.y + radius + gap))
 		spots.append(Vector2(centre.x - size.x * (0.5 + shift), centre.y - radius - gap - size.y))
-	var eye := Rect2(centre - Vector2(radius, radius) * 0.7, Vector2(radius, radius) * 1.4)
-	var blocked: Array[Rect2] = [lighthouse.label_rect().grow(6.0), lighthouse.art_rect(), Rect2(harbor.global_position - Vector2(80, 80), Vector2(200, 160))]
-	var weights: Array[float] = [1.0, 1.0, 1.0]
-	for person in manager.survivors:
-		blocked.append(Rect2(person.global_position - Vector2(44, 30), Vector2(88, 66)))
-		weights.append(1.0 if person.visible else 0.2) # One not yet found is not drawn: less to hide.
-	var best := Vector2(chart.position.x, chart.position.y)
-	var best_cover := INF
-	for spot: Vector2 in spots:
+	var step := 8.0
+	var y := chart.position.y
+	while y <= chart.end.y - size.y:
+		var x := chart.position.x
+		while x <= chart.end.x - size.x:
+			spots.append(Vector2(x, y))
+			x += step
+		y += step
+	var blocked := whirlpool_tip_blocked(centre, radius)
+	var rocks: Array[Rect2] = []
+	for rock in manager.active_rocks():
+		rocks.append(rock.art_rect())
+	var best := Vector2.INF
+	var best_score := INF
+	for index in range(spots.size()):
+		var spot: Vector2 = spots[index]
 		var clamped := Vector2(clampf(spot.x, chart.position.x, chart.end.x - size.x), clampf(spot.y, chart.position.y, chart.end.y - size.y))
 		var rect := Rect2(clamped, size)
-		var cover := rect.intersection(eye).get_area() * 4.0 # The eye matters most: it must stay visible.
-		for index in range(blocked.size()):
-			cover += rect.intersection(blocked[index]).get_area() * weights[index]
-		if cover < best_cover:
-			best_cover = cover
+		var free := true
+		for area in blocked:
+			if rect.intersects(area):
+				free = false
+				break
+		if not free:
+			continue
+		var rock_cover := 0.0
+		for area in rocks:
+			rock_cover += rect.intersection(area).get_area()
+		# Nearest the whirlpool, the twelve spots beside it first; a covered rock costs a lot.
+		var score := rect.get_center().distance_to(centre) + (0.0 if index < 12 else 400.0) + rock_cover
+		if score < best_score:
+			best_score = score
 			best = clamped
-		if cover == 0.0:
-			break
 	return best
+
+
+## Where the Level 3 tip may go: the chart, below the strip where the gold banner appears.
+func whirlpool_tip_chart() -> Rect2:
+	return Rect2(SEA_RECT.position + Vector2(6, 66), SEA_RECT.size - Vector2(12, 72))
+
+
+## Everything the Level 3 tip must leave uncovered (see _whirlpool_tip_spot).
+func whirlpool_tip_blocked(centre: Vector2, radius: float) -> Array[Rect2]:
+	var blocked: Array[Rect2] = [Rect2(centre - Vector2(radius, radius) * 0.45, Vector2(radius, radius) * 0.9),
+		lighthouse.label_rect().grow(6.0), lighthouse.art_rect().grow(4.0),
+		Rect2(harbor.global_position - Vector2(80, 80), Vector2(200, 160)), harbor.sign_rect().grow(4.0),
+		_banner.get_global_rect().grow(4.0)]
+	for panel: Control in [_callout, _title_card, _showcase_panel, _boost_button]:
+		if panel != null and panel.visible:
+			blocked.append(panel.get_global_rect())
+	for person in manager.survivors:
+		if person.state == Survivor.State.ACTIVE or person.state == Survivor.State.DORMANT:
+			blocked.append(person.painted_rect())
+	return blocked
 
 
 func _advance_whirlpool_tip(delta: float) -> void:
 	if _whirlpool_tip == null:
+		return
+	if _whirlpool_tip_deferred:
+		_whirlpool_tip_retry -= delta
+		if _whirlpool_tip_retry <= 0.0 and manager.round_active:
+			_whirlpool_tip_retry = 0.5
+			var first: Whirlpool = manager.whirlpools[0]
+			var spot := _whirlpool_tip_spot(first.global_position, first.outer_radius(), _whirlpool_tip.size)
+			if spot != Vector2.INF:
+				_whirlpool_tip.position = spot
+				_whirlpool_tip.visible = true
+				_whirlpool_tip_deferred = false
 		return
 	if not _paused and not _heart_freeze and not _showcase_active:
 		_whirlpool_tip_time = maxf(_whirlpool_tip_time - delta, 0.0)
@@ -1771,6 +1857,7 @@ func _hide_whirlpool_tip() -> void:
 		_whirlpool_tip.queue_free()
 	_whirlpool_tip = null
 	_whirlpool_tip_time = 0.0
+	_whirlpool_tip_deferred = false
 
 
 func _on_survivor_spotted(_survivor: Survivor) -> void:
@@ -1892,7 +1979,14 @@ func _advance_callout(delta: float) -> void:
 
 ## --- Short speech bubbles over the boat -------------------------------------------------------
 func _on_survivor_boarded(_survivor: Survivor) -> void:
-	_float_text("Got you!", Color("6fe39a"))
+	if manager.engine_repaired_by_pickup:
+		_float_text("Got you! ENGINE RESTORED!", Color("6fe39a"))
+	else:
+		_float_text("Got you!", Color("6fe39a"))
+
+
+func _on_engine_damaged() -> void:
+	_float_text("ENGINE DAMAGED!", Color("ff9a5c"))
 
 
 func _on_survivors_delivered(count: int) -> void:

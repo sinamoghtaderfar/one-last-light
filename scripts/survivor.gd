@@ -27,6 +27,10 @@ var oxygen_remaining: float = 120.0
 var discovered: bool = false
 var state: State = State.ACTIVE
 var _pulse_time: float = 0.0
+## Seconds left of the Oxygen Boost's tank pulse (add_oxygen): the Phase 1 oxygen tank art pops up
+## over the swimmer, so the player sees exactly who got the air.
+var boost_flash: float = 0.0
+const BOOST_FLASH_SECONDS := 1.8
 var _memory_remaining: float = 0.0
 
 
@@ -38,6 +42,7 @@ func _process(delta: float) -> void:
 	if state != State.ACTIVE:
 		return
 	_pulse_time = maxf(_pulse_time - delta, 0.0)
+	boost_flash = maxf(boost_flash - delta, 0.0)
 	var was_critical := is_critical()
 	oxygen_remaining = maxf(oxygen_remaining - delta, 0.0)
 	if not was_critical and is_critical() and oxygen_remaining > 0.0:
@@ -117,6 +122,13 @@ func readout_rect() -> Rect2:
 	return Rect2(global_position + Vector2(-32, -16), Vector2(64, 58))
 
 
+## Everything a survivor can ever paint, in global coordinates: the ripples, the red-zone ring, the
+## oxygen pulse (up to 40 px out, the Oxygen Boost's ring), the swimmer, the AIR bar and the
+## "AIR m:ss" text with its outline. Nothing may cover this while they are in the water.
+func painted_rect() -> Rect2:
+	return Rect2(global_position + Vector2(-41, -41), Vector2(82, 86))
+
+
 ## Remaining air as the player reads it: "1:52", "0:07".
 func air_text() -> String:
 	var seconds := ceili(oxygen_remaining)
@@ -147,6 +159,7 @@ func add_oxygen(seconds: float) -> void:
 	oxygen_remaining += seconds
 	oxygen_duration = maxf(oxygen_duration, oxygen_remaining)
 	_pulse_time = 1.0
+	boost_flash = BOOST_FLASH_SECONDS
 	queue_redraw()
 
 
@@ -158,6 +171,7 @@ func reset_survivor() -> void:
 	oxygen_remaining = maxf(oxygen_duration, 0.01)
 	_hide_contact()
 	_pulse_time = 0.0
+	boost_flash = 0.0
 
 
 func _hide_contact() -> void:
@@ -186,6 +200,13 @@ func _draw() -> void:
 	# Drowning-Person.png, bobbing gently.
 	var bob := sin(time * 2.4 + survivor_id) * 1.2
 	GameArt.draw_centered(self, GameArt.SURVIVOR, Vector2(0, bob), 22.0)
+	if boost_flash > 0.0:
+		# The boost reached this survivor: the oxygen tank pops up above them, beats twice and fades
+		# (inside painted_rect: it never reaches past the pulse ring).
+		var age := 1.0 - boost_flash / BOOST_FLASH_SECONDS
+		var beat := 1.0 + 0.18 * absf(sin(age * TAU * 2.0))
+		var alpha := clampf(boost_flash / 0.5, 0.0, 1.0)
+		GameArt.draw_centered(self, GameArt.OXYGEN_TANK, Vector2(0, -26.0 - 3.0 * age), 16.0 * beat, Color(1, 1, 1, alpha))
 	# Air left: the AIR bar art filling with the air that is left, and the time as minutes:seconds,
 	# both counting down in real seconds.
 	var oxygen_ratio := clampf(oxygen_remaining / maxf(oxygen_duration, 0.01), 0.0, 1.0)
