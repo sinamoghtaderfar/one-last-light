@@ -127,10 +127,18 @@ const PANEL_RADIUS := 9
 const CARD_RADIUS := 12
 const BUTTON_RADIUS := 12
 
-# --- Reserved for Phase 2 (not used by the game yet) -------------------------------------------
-## HUrricane01.png and HUrricane02.png, imported for the whirlpools planned from Level 3. Nothing
-## loads them in this version: the whirlpool rules are not part of the game yet.
-const RESERVED_WHIRLPOOLS := ["res://assets/art/hazards/whirlpool_01.png", "res://assets/art/hazards/whirlpool_02.png"]
+# --- Whirlpools (Phase 2, from Level 3) ---------------------------------------------------------
+## HUrricane02.png: the vortex with its loose water streaks. The streaks mark the edge of the pull,
+## its dark eye is the core that sinks the boat. Measured on the cropped texture (431 x 440):
+const WHIRLPOOL_STREAKS := preload("res://assets/art/hazards/whirlpool_02.png")
+const WHIRLPOOL_STREAKS_EYE := Vector2(212.7, 209.3)
+## Radius of the eye (dark centre) and the reach of the outer streaks (95th percentile), in texture px.
+const WHIRLPOOL_STREAKS_EYE_RADIUS := 40.6
+const WHIRLPOOL_STREAKS_REACH := 235.0
+## HUrricane01.png: the solid vortex body, turned faster on top of the first for a churning centre.
+const WHIRLPOOL_BODY := preload("res://assets/art/hazards/whirlpool_01.png")
+const WHIRLPOOL_BODY_EYE := Vector2(226.8, 226.3)
+const WHIRLPOOL_BODY_EYE_RADIUS := 56.3
 
 
 ## Converts a point on the 1920 x 1080 design canvas to the 1152 x 648 game screen.
