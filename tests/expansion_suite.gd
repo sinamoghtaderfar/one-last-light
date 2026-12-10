@@ -339,6 +339,13 @@ func _check_dinghy() -> void:
 	economy.levels["dinghy"] = 1
 	await _start_level(7)
 	dinghy = manager.dinghy
+	# (fixture) This section parks the boat at fixed spots and waits there for up to 15 s at a time.
+	# Level 7's random whirlpools could sit beside one of those spots and pull it under, which this
+	# dinghy check is not about. The whirlpools sit this attempt out (hazard_suite.gd covers them,
+	# the dinghy's way around them included).
+	for whirlpool in manager.whirlpools:
+		whirlpool.visible = false
+	dinghy.router.set_keep_out([])
 	_expect(dinghy.visible and dinghy.is_docked() and dinghy.global_position.distance_to(harbor.global_position) < harbor.safe_radius, "Owned: the dinghy waits in the harbor")
 	for person in manager.survivors:
 		person.oxygen_remaining = 400.0 # (fixture) nobody drowns while the dinghy is timed

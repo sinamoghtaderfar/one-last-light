@@ -16,10 +16,11 @@ godot --headless --path . --fixed-fps 60 --script res://tests/hud_suite.gd
 godot --headless --path . --fixed-fps 60 --script res://tests/progression_suite.gd
 godot --headless --path . --fixed-fps 60 --script res://tests/expansion_suite.gd
 godot --headless --path . --fixed-fps 60 --script res://tests/shop_tour_suite.gd
+godot --headless --path . --fixed-fps 60 --script res://tests/hazard_suite.gd
 godot --headless --path . --fixed-fps 60 --script res://tests/balance_suite.gd
 ```
 
-Each suite prints `NAME SUITE: n/n checks passed` and exits non-zero on any failure. `balance_suite.gd -- 7` plays only Level 7. `tests/tools/plan_report.gd` (route lengths and suggested budgets) and `tests/tools/capture_screens.gd` (renders the expansion's key screens to PNG in a real window: `godot --path . --fixed-fps 60 --script res://tests/tools/capture_screens.gd -- <folder>`) are authoring aids, not tests.
+Each suite prints `NAME SUITE: n/n checks passed` and exits non-zero on any failure. `balance_suite.gd -- 7` plays only Level 7. `tests/tools/plan_report.gd` (route lengths and suggested budgets) and `tests/tools/capture_screens.gd` (renders the expansion's key screens to PNG in a real window: `godot --path . --fixed-fps 60 --script res://tests/tools/capture_screens.gd -- <folder>`) are authoring aids, not tests. So are `tests/tools/whirlpool_report.gd` (placement success, timing and fallback spots per level: `godot --headless --path . --script res://tests/tools/whirlpool_report.gd -- 40`) and `tests/tools/capture_whirlpools.gd` (the Phase 2 real-window states).
 
 ## Readable announcements and a cleaner LEVEL COMPLETE screen
 
@@ -352,6 +353,171 @@ Branch `feature/visual-overhaul-phase-1`, based on `origin/main` at `51048f3`. T
 **Real-window review (1152 × 648):** `tests/tools/capture_visuals.gd` drives the game's own API to reach 22 states and saves each one: the level map fresh and with records, the briefing, Level 1 play, the boat at 1, 2 and 3 seats, beam tiers 0, 1 and 2, survivors at normal, warning and critical air, a life lost, Level 1 results with two stars, the results with SHOP UNLOCKED, the shop tour, the shop, pause, failure, the boost question, a night level with the dinghy, the countdown and the campaign summary. The same script was run on a scratch checkout of `origin/main` to get the "before" pictures. All 22 pairs were inspected. The three design pages were compared side by side with the game: Game-Page with Level 1, Levels-page with the map, Level-Complete-page with the results. The images are in `docs/visual-overhaul/`.
 
 **Web export:** `--export-release "Web"` returned exit 0 (index.pck 1.18 MB). The build was served locally and opened in the desktop app's built-in Chromium (WebGL 2, Compatibility). The level map, the briefing, Level 1 with the island, tower, beam, rocks, harbor ring and dock, and a discovered survivor with its AIR bar all rendered, with no console errors. The pck contains the new textures and none of `art_source/`, `tools/` or the trial font. It also contains the two reserved whirlpool textures (about 65 KB of PNG), which nothing loads. The Web preset's exclude filter is empty, unlike the Windows preset's, so `tests/` also ends up in the Web pck. That was true before this branch, and the preset was left unchanged.
+
+## Whirlpools, Phase 2 (animated hazards, boat sinking, life loss)
+
+Branch `feature/whirlpool-hazards-phase-2`, based on the Phase 1 branch at `50e5f9f`.
+
+**What it adds:** a reusable whirlpool (`scenes/whirlpool.tscn`, `scripts/whirlpool.gd`). It draws the designer's HUrricane02 (streaks) and HUrricane01 (a faster-turning inner body), turning anticlockwise without stopping. A dark eye with a pulsing red rim marks the sinking core, and a faint dashed ring marks the edge of the pull (it brightens while the boat is inside). There are no particles and no shaders. The artwork is scaled so that its own dark eye is exactly the size of the core, and its outer streaks end at the edge of the pull.
+
+| Level | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Whirlpools | 0 | 0 | 1 | 1 | 1 | 2 | 2 | 2 | 3 | 3 |
+| Strength | – | – | 0.75 | 0.80 | 0.85 | 0.85 | 0.85 | 0.90 | 0.85 | 0.90 |
+| Lives | 1 | 1 | 2 | 2 | 3 | 3 | 3 | 3 | 3 | 3 |
+
+**The current** (`Whirlpool.current_at`, added to the boat's velocity for its move and removed afterwards, so the boat's own speed and steering are untouched):
+
+- It acts within an attraction radius of 95 px. The core (the eye) is 16 px.
+- Strength: `max_pull_speed` 80 px/s × the level's strength × `smoothstep(t) ^ pull_falloff` (falloff 1.0), where t goes from 0 at the edge to 1 at the core. It is zero at the edge with a zero slope, so there is no jolt on entering.
+- A sideways swirl of 0.35 × the pull turns the same way as the artwork.
+- The total is capped at 85 px/s. That is below the starting boat's 100 px/s, so even the starting engine can always sail out.
+- It is a velocity, so it is frame-rate independent. `spin_speed` (0.9 rad/s) and `hazard_scale` are exported too.
+- Measured with the starting boat:
+  - Stopped at 80% of the radius, the boat sinks after 1.7–2.1 s, depending on the level.
+  - Steering out after a full second of doing nothing still escapes, at every level's strength.
+  - From 30 px it escapes in 2.0 s (1.2 s with Engine 2/2).
+
+**Sinking and lives:**
+
+- Reaching the core stops the attempt at once: the controls go off and survivors' air stops running.
+- The boat is drawn into the eye over 1.3 s, spinning faster, shrinking and fading, with foam rings and a splash at the end.
+- When the animation ends, exactly one life is gone (`accidents`), shown by the existing heart-break ("Your boat sank · N lives left").
+- **With a life left,** the same level restarts by itself from its countdown, with the lives that are left. Survivors, their air, passengers and the boat are reset. Points, records and upgrades are kept, no points are paid, and the sunken attempt leaves no messages behind. When the boat is back, a one-line reminder gives the lives left.
+- **With none left,** the existing GAME LOST screen appears with "Your boat sank in a whirlpool". The life rule there reads "each drowned survivor or sunken boat costs one".
+- A sinking is a boat accident, not a drowning. Nobody, passengers included, is counted as lost, and no `survivor_lost` event is sent.
+- Sinkings and drownings share the level's lives (lives − drowned − sinkings). After a sinking, the rescue bar's target grows by one, just as after a drowning.
+- RETRY on the GAME LOST screen, and choosing the level from the map, start a fresh attempt with every life.
+- **Stars: unchanged (decision).** A level won after a sinking is rated by the existing rules: three stars when nobody drowned and nobody was picked up in the red. The sinking has already cost a life and the time of a whole attempt, so it does not also cost a star.
+
+**The Level 3 tip:** "WATCH OUT! WHIRLPOOLS PULL YOUR BOAT IN!" / "Steer away before you reach the center."
+- It appears once the boat can move, beside the boat on the chart, for a few seconds.
+- It does not pause the game.
+- It is not shown again after an accident.
+
+**Placement** (`scripts/whirlpool_layout.gd`): the survivors are drawn exactly as before, then the whirlpools are placed around them with the layout's seeded generator. Each whirlpool must be:
+- at least 230 px from the harbor (so also off the berth and the arrival route), on open water at least 60 px from any rock or island, and 80 px inside the chart's edges (a little less than the 95 px pull, so the last streaks of a whirlpool by an edge are clipped at the chart's border by `World/SeaClip` rather than drawn over the dimmed water; an inset of the full radius left Level 10 with all three whirlpools in only 7 of 40 layouts);
+- 125 px or more from every survivor (outside the pull plus a 30 px margin);
+- 225 px from each other whirlpool.
+
+Then a fairness check (`whirlpool_layout_fair`) plans a route around the whirlpools, keeping the boat's centre outside the pull, from the berth to every survivor. Every such route must exist and be no longer than 1.15 × the route among the rocks alone (or the existing straight-line detour limit). Up to 8 survivor draws × 16 whirlpool draws are tried. If none fits every whirlpool, the best fair draw with fewer whirlpools is used, and the others sit that attempt out (`hazard_layout_source` "reduced"). Only if no random survivor layout fits at all, exactly as without whirlpools, are the level file's survivors used, with the level's checked fallback spots. Over 40 seeds per level (`tests/tools/whirlpool_report.gd`):
+- Levels 3–9 placed every whirlpool at random every time.
+- Level 10 did so 39 times out of 40.
+- `prepare_round` takes 20–90 ms, or about 1.1 s on Level 9 (the survivor clusters, which cost the same as before).
+
+**Other systems:**
+- Planned routes keep out of 85% of each pull radius, plus their hull and margin. That covers the Rescue Dinghy, the fairness check and the balance bot.
+- The dinghy is never pushed by the current and never sinks the boat.
+- Its route planner now gives its waypoints the full hull radius, which its collision tests already used. It used 60% before, which left it with too few waypoints to go around a whirlpool.
+- At night the whirlpools are shaded less than the rocks.
+- Pause freezes everything. The Oxygen Boost, oxygen budgets, rewards and the engine are unchanged, and nothing damages the engine.
+
+### Tests
+
+- **New `hazard_suite.gd` (190 checks).** It runs on the real scene with real frames, and steers through the real movement actions. It covers:
+  - the per-level counts and strengths, the tip only in Level 3, on the chart and off the island and the eye;
+  - that the artwork's eye matches the core, mipmaps, continuous spin, and the clip to the chart (clicks pass through, coordinates unchanged);
+  - the current: zero outside, smooth, growing inward, swirling with the art, and slower than the boat at every strength;
+  - drifting in without jumps, the reaction time and late escapes at every level's strength, escapes with Engine 0/2 and 2/2, the current not depending on the engine, and steering still answering in the pull;
+  - the same drift at 30, 60 and 120 physics ticks per second;
+  - the whole sinking path, from Level 3's two lives to the GAME LOST screen, including a passenger aboard, air frozen, one event only, the restart's clean state, and points, records and upgrades untouched;
+  - RETRY and the map restoring the lives, and a sinking plus a drowning adding up;
+  - a win after a sinking (the stars decision), and Level 5's three lives;
+  - pause in the pull, and the boost;
+  - the dinghy sailing around a whirlpool placed across its path;
+  - every placement rule over 30 seeds per level, the same seed giving the same layout, and the fallback spots;
+  - no leaks or duplicate signals after ten retries and level switches.
+- **`balance_suite.gd` (770 → 871 checks).**
+  - The bot now plans around the whirlpools. Inside a pull it aims upstream, as a player would: it steers for its wanted velocity minus the current. Outside every pull nothing about its steering changed.
+  - A new check on every run, "steering around the whirlpool(s), the boat is never pulled under", covers every level, every upgrade state and every seed, with and without upgrades.
+  - Levels 3–5 also play their fallback layout with the starting boat.
+  - No oxygen budget, reward or threshold was changed.
+- **`expansion_suite.gd`** (115 checks, unchanged count). Its dinghy section parks the boat at fixed spots for up to 15 s, and Level 7's random whirlpools could sit beside one of them. That section now turns the whirlpools off (marked as a fixture). The dinghy's way around whirlpools is checked in `hazard_suite.gd`.
+- **Other suites:** unchanged and passing. Four consecutive runs of the seven other suites gave identical results.
+
+**Fairness findings:**
+- An earlier version gave the bot routes that only kept out of 60% of the pull. The bot cut corners, and Levels 9–10 sank in 4 of 840 checks. The keep-out was widened to 85%.
+- Placing whirlpools first and then survivors around them made Level 9 take about 8 s. The order was reversed.
+- After the swirl was turned to match the art, one full balance run lost the Level 6 Engine 2/2 run (layout 11). The bot overshot a corner of its route at 136 px/s, ended up 65 px from an eye and kept steering for its next waypoint while the current took it in. A single-level run of the same layout passed, because the bot's timing varies by a second or two between runs. Aiming upstream fixed it, and the check that the bot is never pulled under was kept as it was. With careless steering, the fastest boat can still be carried in from a corner it cuts too close. That is the hazard working as intended, not an unfair layout.
+- **The level files' own survivor layouts for Levels 6–10 cannot be fully saved by the starting boat even without whirlpools** (5/7, 5/7, 3/8 and 7/8 delivered on Levels 7–10). Their air budgets are the raw values that the random layouts raise. This is unchanged from before Phase 2. The game only uses those layouts if no random survivor layout fits, which never happened in any test, but it means the fallback is not a fair layout on those levels. It is reported here and was not changed (oxygen budgets are Phase 4).
+
+### Mutation checks (Phase 2)
+
+Each break is a one-line change applied by a throwaway script (it was not committed), run against `hazard_suite.gd` and reverted. 11 of the 13 breaks were caught:
+
+| Break | Caught by |
+|---|---|
+| A sinking costs two lives | "exactly one life is gone: one heart left" |
+| `lives_left` ignores sinkings | the same check |
+| Game over ignores sinkings | "The second sinking takes the last life" |
+| The round keeps running while sinking | "the attempt stops and the controls go off" |
+| The automatic restart forgets the sinking | "runs with the one life left (not restored)" |
+| RETRY keeps the sinking | "RETRY is a fresh attempt: both lives are back" |
+| No core check | the reaction-time checks (nobody sinks) |
+| No automatic restart | "Then the same level starts again from its countdown" |
+| The current is not taken out of the velocity after the move | "drifts in … 80 → 8 px in 1 s" |
+| The current is applied per frame, not per second | the 30/60/120 ticks check (73.9 / 81.2 / 83.3 px) |
+| A linear pull with a jolt at the edge | "Next to nothing right inside its edge" |
+| The swirl turns against the artwork | "Its swirl turns the same way as the artwork" |
+| The dinghy ignores the whirlpools | "It sails around the whirlpool" (closest 16 px) |
+
+The two breaks that were not caught remove one of two guards. The manager's `if sinking` in `_start_sinking` is backed by its `not round_active` (the round stops when sinking starts). The boat's "report `sank` once" is backed by the manager ignoring `sank` when it is not sinking. So the behavior stays the same, and these are equivalent mutants.
+
+Writing the suite found one real bug: the swirl of the current turned clockwise while the artwork turns anticlockwise. The current now follows the art.
+
+### Real-window review (Phase 2, 1152 × 648)
+
+`tests/tools/capture_whirlpools.gd` (`godot --path . --fixed-fps 60 --script res://tests/tools/capture_whirlpools.gd -- <folder>`) plays the states through and saves them. All of them were inspected:
+
+1. Level 2 with no whirlpool.
+2. The Level 3 tip beside the boat, while play goes on.
+3. The boat outside the pull, with a drift of 0.
+4. Escaping: it drifted from 60 to 30 px, then got out to 156 px.
+5. Pulled in: 70 → 49 px in 0.9 s.
+6. Three frames of the sinking.
+7. The heart-break ("Your boat sank · 1 life left"), the restart countdown, and the reminder with one heart.
+8. GAME LOST ("Your boat sank in a whirlpool").
+9. Level 6 with two whirlpools.
+10. Level 9 with three.
+11. Engine 2/2 escaping from 27 px.
+12. Sinking with two passengers aboard (0 lost).
+13. The dinghy going around a whirlpool put across its path (101 px from the eye at the closest).
+14. Paused inside the pull (0.00 px moved in 1 s).
+
+The review found and led to fixes for four problems:
+- The tip was shown at round start, before Level 3's boat arrives about 6 s later. It now comes when the boat can move.
+- In the browser, the tip sat over the lighthouse island. Over 40 Level 3 layouts it covered the island in 8. It now tries twelve spots and takes the one that covers least: in 40 layouts it covers neither the island nor the eye. With every survivor already found (the worst case), it still covers a survivor's centre in 3 of 40 layouts, for the few seconds it is shown.
+- The dinghy passed 12 px from an eye. Its planner had too few waypoints.
+- Whirlpools near the left edge were drawn over the dimmed border. They are now clipped to the chart.
+
+After an accident the new attempt draws a new layout, as RETRY always has, so the whirlpool may be somewhere else.
+
+### Phase 2 results
+
+| Suite | Before Phase 2 | Phase 2 |
+|---|---|---|
+| `runtime_suite.gd` | 76/76 | 76/76 |
+| `tutorial_suite.gd` | 79/79 | 79/79 |
+| `intro_suite.gd` | 127/127 | 127/127 |
+| `hud_suite.gd` | 311/311 | 311/311 |
+| `progression_suite.gd` | 416/416 | 416/416 |
+| `expansion_suite.gd` | 115/115 | 115/115 |
+| `shop_tour_suite.gd` | 66/66 | 66/66 |
+| `hazard_suite.gd` | — | 190/190 |
+| `balance_suite.gd` | 770/770 | 871/871 (three runs in a row) |
+
+**Web export:** `--export-release "Web"` returned exit 0 (index.pck 1.28 MB, up from 1.18 MB in Phase 1). A throwaway copy was exported the same way and served locally. It was identical except for two lines that mark Levels 1–8 as won, and it was not committed. In the desktop app's built-in Chromium (WebGL 2, Compatibility):
+- Level 9 showed three whirlpools turning, the one by the left edge clipped at the chart's border.
+- Level 3 showed the tip beside its whirlpool.
+- The console had no errors.
+
+Steering needs held keys, which the browser tool cannot send, so sinking and escaping were checked in the desktop window, not in the browser.
+
+### Phase 2 playtests still needed
+
+1. Is the reaction time (about 2 s from the dashed ring to the eye when doing nothing) right for people, especially in the dark levels, where a whirlpool outside the beam is dimmer?
+2. Is the Level 3 tip read in time, and is the automatic restart after a sinking clear (the heart-break caption, then the countdown)?
+3. Does a sinking feel fair on Levels 9–10, where three whirlpools and eight survivors share the sea?
 
 ## Results (final run)
 
