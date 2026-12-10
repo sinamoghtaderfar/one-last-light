@@ -55,10 +55,11 @@ const COUNTDOWN_CENTER := Vector2(576, 226)
 const ARRIVAL_START_Y := SEA_RECT.position.y - 76.0
 ## Pointer distance (px) that counts as the player's first deliberate mouse movement.
 const FIRST_MOUSE_MOVE_DISTANCE := 24.0
-## Night: the water is drawn towards NIGHT_SEA by up to NIGHT_TINT of the level's darkness.
-const SEA_COLOR := Color("102b3d")
+## Night: the ocean art is shaded with NIGHT_SEA by up to NIGHT_TINT of the level's darkness.
 const NIGHT_SEA := Color("03090e")
 const NIGHT_TINT := 0.8
+## The colour the illustrated rocks, island and harbor are shaded towards at full night.
+const NIGHT_OBJECTS := Color(0.42, 0.47, 0.58)
 const DAWN_SEA := Color("1f4c60")
 ## Level title card (Levels 6-10): shown under the countdown, then held and faded after GO.
 const TITLE_HOLD_SECONDS := 1.6
@@ -165,10 +166,16 @@ var _shop_back: Button
 
 
 func _ready() -> void:
+	# The art is drawn smaller than its source pixels: mipmaps keep it smooth (World inherits this).
+	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	_build_hud()
 	_build_countdown()
 	_build_cue()
 	_build_tour_and_feedback()
+	for layer: CanvasLayer in [_hud, _tour_layer]:
+		for child in layer.get_children():
+			if child is CanvasItem:
+				(child as CanvasItem).texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	manager.notification.connect(_on_notification)
 	manager.survivor_lost.connect(_on_survivor_lost)
 	manager.survivor_spotted.connect(_on_survivor_spotted)
@@ -247,27 +254,28 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _draw() -> void:
-	draw_rect(Rect2(0, 0, 1152, 648), INK)
+	# Background.png's dark frame and Workspace.png's ocean, placed exactly as in the design (0.6).
+	draw_rect(Rect2(0, 0, 1152, 648), GameArt.BACKGROUND_COLOR)
+	var workspace := GameArt.WORKSPACE
+	draw_texture_rect(workspace, Rect2(GameArt.canvas_to_screen(GameArt.WORKSPACE_POS), workspace.get_size() * GameArt.CANVAS_SCALE), false)
 	# Night darkens the water (the beam then stands out more); the finale's dawn brightens it again.
-	var sea := SEA_COLOR.lerp(NIGHT_SEA, _drawn_darkness * NIGHT_TINT).lerp(DAWN_SEA, _dawn)
-	draw_rect(SEA_RECT, sea)
-	var grid := Color(0.30, 0.52, 0.61, 0.065 * (1.0 - 0.6 * _drawn_darkness))
-	for x in range(48, 1128, 72):
-		draw_line(Vector2(x, 117), Vector2(x, 567), grid, 1.0)
-	for y in range(136, 568, 72):
-		draw_line(Vector2(25, y), Vector2(1127, y), grid, 1.0)
+	var night := _drawn_darkness * NIGHT_TINT * (1.0 - _dawn)
+	if night > 0.0:
+		draw_rect(Rect2(0, 0, 1152, 648), Color(NIGHT_SEA, night))
 	if _dawn > 0.0:
+		draw_rect(Rect2(0, 0, 1152, 648), Color(DAWN_SEA, 0.25 * _dawn))
 		# First light on the eastern horizon behind the harbor.
 		for band in range(6):
 			var width := 60.0 + band * 55.0
 			draw_rect(Rect2(SEA_RECT.end.x - width, SEA_RECT.position.y, width, SEA_RECT.size.y), Color(1.0, 0.78, 0.5, 0.035 * _dawn))
-	# Orientation marks and sea chart boundary remain readable at a glance.
-	draw_rect(SEA_RECT, Color("35505d"), false, 1.0)
-	draw_string(ThemeDB.fallback_font, Vector2(42, 144), "SEARCH AREA %02d  ·  %s" % [manager.level_number, _level_title()], HORIZONTAL_ALIGNMENT_LEFT, -1, 11, MUTED)
-	draw_string(ThemeDB.fallback_font, Vector2(1093, 146), "N", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, MUTED)
-	draw_line(Vector2(1098, 173), Vector2(1098, 152), MUTED, 1.0, true)
-	draw_line(Vector2(1098, 152), Vector2(1093, 160), MUTED, 1.0, true)
-	draw_line(Vector2(1098, 152), Vector2(1103, 160), MUTED, 1.0, true)
+	# The water outside the search area cannot be reached: it is dimmed, with a faint line at the edge,
+	# so the boundary reads as the chart's edge rather than an invisible wall.
+	var outside := Color(GameArt.BACKGROUND_COLOR, 0.38)
+	draw_rect(Rect2(0, 0, 1152, SEA_RECT.position.y), outside)
+	draw_rect(Rect2(0, SEA_RECT.end.y, 1152, 648 - SEA_RECT.end.y), outside)
+	draw_rect(Rect2(0, SEA_RECT.position.y, SEA_RECT.position.x, SEA_RECT.size.y), outside)
+	draw_rect(Rect2(SEA_RECT.end.x, SEA_RECT.position.y, 1152 - SEA_RECT.end.x, SEA_RECT.size.y), outside)
+	draw_rect(SEA_RECT, Color(1, 1, 1, 0.10), false, 1.0)
 
 
 func _build_hud() -> void:
@@ -343,6 +351,7 @@ func _level_title() -> String:
 
 
 func _on_level_loaded(_level: LevelDefinition) -> void:
+	harbor.set_level_number(manager.level_number)
 	_rebuild_hearts()
 	_refresh_hud()
 	queue_redraw()
@@ -2047,7 +2056,17 @@ func _redraw_sea_if_needed() -> void:
 		target = lerpf(_finale_from, 0.0, smoothstep(0.0, 3.0, _finale_time))
 	if absf(target - _drawn_darkness) > 0.002:
 		_drawn_darkness = target
+		_shade_world_for_night()
 		queue_redraw()
+
+
+## The illustrated rocks, harbor and island darken with the sea at night (the beam does not), so the
+## light still stands out and the chart reads as one picture.
+func _shade_world_for_night() -> void:
+	var shade := Color.WHITE.lerp(NIGHT_OBJECTS, _drawn_darkness * NIGHT_TINT)
+	$World/Rocks.modulate = shade
+	harbor.modulate = Color.WHITE.lerp(shade, 0.6)
+	lighthouse.art_tint = shade
 
 
 func _build_title_card() -> void:
