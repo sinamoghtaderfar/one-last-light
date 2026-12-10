@@ -1,8 +1,11 @@
 class_name NavigationRock
 extends StaticBody2D
-## The exported radius controls both the navigation obstacle and its drawing.
+## The exported radius controls both the navigation obstacle and its drawing: the rock art is
+## scaled so its solid stone has the collision circle's area and is centred on it.
 
 @export var radius: float = 25.0
+## Which of the eight rock illustrations to show; -1 picks one from the rock's place in the scene.
+@export_range(-1, 7) var variant: int = -1
 
 
 func _ready() -> void:
@@ -14,14 +17,12 @@ func _ready() -> void:
 	queue_redraw()
 
 
+func art_index() -> int:
+	return variant if variant >= 0 else get_index() % GameArt.ROCKS.size()
+
+
 func _draw() -> void:
-	draw_circle(Vector2.ZERO, radius + 4.0, Color(0.34, 0.54, 0.59, 0.14))
-	var outline := PackedVector2Array()
-	var factors: Array[float] = [0.92, 1.0, 0.94, 0.97, 0.91, 1.0, 0.96, 0.93]
-	for corner in range(factors.size()):
-		outline.append(Vector2.from_angle(corner * TAU / factors.size()) * radius * factors[corner])
-	draw_colored_polygon(outline, Color("52646b"))
-	outline.append(outline[0])
-	draw_polyline(outline, Color("91a0a2"), 2.0, true)
-	draw_line(Vector2(-radius * 0.39, -radius * 0.22),
-		Vector2(radius * 0.12, -radius * 0.43), Color("72848a"), 2.0, true)
+	var index := art_index()
+	var texture: Texture2D = GameArt.ROCKS[index]
+	var scale: float = radius / GameArt.ROCK_BODY_RADIUS[index]
+	draw_texture_rect(texture, Rect2(-GameArt.ROCK_BODY_CENTER[index] * scale, texture.get_size() * scale), false)
